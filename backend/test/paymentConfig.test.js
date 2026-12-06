@@ -12,7 +12,7 @@ const controllerPath = path.join(
     "controllers",
     "paymentController.js"
 );
-const configPath = path.join(backendRoot, "config", "konnect.js");
+const configPath = path.join(backendRoot, "config", "dhmad.js");
 const authMiddlewarePath = path.join(
     backendRoot,
     "middlewares",
@@ -46,14 +46,16 @@ const request = (port, headers = {}) => new Promise((resolve, reject) => {
 const withPaymentRouter = async (mode, run) => {
     const previousEnvironment = {
         mode: process.env.PAYMENT_MODE,
-        apiKey: process.env.KONNECT_API_KEY,
-        walletId: process.env.KONNECT_WALLET_ID
+        apiKey: process.env.DHMAD_API_KEY,
+        webhookSecret: process.env.DHMAD_WEBHOOK_SECRET,
+        redirectUrl: process.env.DHMAD_REDIRECT_URL
     };
 
     process.env.PAYMENT_MODE = mode;
     if (mode === "sandbox") {
-        process.env.KONNECT_API_KEY = "test-api-key";
-        process.env.KONNECT_WALLET_ID = "test-wallet-id";
+        process.env.DHMAD_API_KEY = `sk_sandbox_${"a".repeat(64)}`;
+        process.env.DHMAD_WEBHOOK_SECRET = "test-webhook-secret";
+        process.env.DHMAD_REDIRECT_URL = "http://localhost:5000/payment-return";
     }
 
     for (const modulePath of [
@@ -132,14 +134,19 @@ const withPaymentRouter = async (mode, run) => {
             process.env.PAYMENT_MODE = previousEnvironment.mode;
         }
         if (previousEnvironment.apiKey === undefined) {
-            delete process.env.KONNECT_API_KEY;
+            delete process.env.DHMAD_API_KEY;
         } else {
-            process.env.KONNECT_API_KEY = previousEnvironment.apiKey;
+            process.env.DHMAD_API_KEY = previousEnvironment.apiKey;
         }
-        if (previousEnvironment.walletId === undefined) {
-            delete process.env.KONNECT_WALLET_ID;
+        if (previousEnvironment.webhookSecret === undefined) {
+            delete process.env.DHMAD_WEBHOOK_SECRET;
         } else {
-            process.env.KONNECT_WALLET_ID = previousEnvironment.walletId;
+            process.env.DHMAD_WEBHOOK_SECRET = previousEnvironment.webhookSecret;
+        }
+        if (previousEnvironment.redirectUrl === undefined) {
+            delete process.env.DHMAD_REDIRECT_URL;
+        } else {
+            process.env.DHMAD_REDIRECT_URL = previousEnvironment.redirectUrl;
         }
     }
 
@@ -173,10 +180,10 @@ test("payment config reports mock mode and exposes no secrets", async () => {
         });
 
         const serialized = JSON.stringify(response.body);
-        assert.equal(serialized.includes("KONNECT_API_KEY"), false);
-        assert.equal(serialized.includes("KONNECT_WALLET_ID"), false);
-        assert.equal(serialized.includes("test-api-key"), false);
-        assert.equal(serialized.includes("test-wallet-id"), false);
+        assert.equal(serialized.includes("DHMAD_API_KEY"), false);
+        assert.equal(serialized.includes("DHMAD_WEBHOOK_SECRET"), false);
+        assert.equal(serialized.includes("sk_sandbox_"), false);
+        assert.equal(serialized.includes("test-webhook-secret"), false);
     });
 });
 
@@ -212,4 +219,51 @@ test("payment config is restricted to students", async () => {
         assert.equal(response.status, 403);
         assert.equal(response.body.success, false);
     });
+});
+
+test("DHMAD configuration rejects live mode and live API keys", () => {
+    const previousEnvironment = {
+        mode: process.env.PAYMENT_MODE,
+        apiKey: process.env.DHMAD_API_KEY,
+        webhookSecret: process.env.DHMAD_WEBHOOK_SECRET,
+        redirectUrl: process.env.DHMAD_REDIRECT_URL
+    };
+
+    try {
+        process.env.PAYMENT_MODE = "sandbox";
+        process.env.DHMAD_API_KEY = `sk_live_${"a".repeat(64)}`;
+        process.env.DHMAD_WEBHOOK_SECRET = "test-webhook-secret";
+        process.env.DHMAD_REDIRECT_URL = "http://localhost:5000/payment-return";
+        delete require.cache[require.resolve(configPath)];
+        assert.throws(
+            () => require(configPath),
+            /valid DHMAD Sandbox API key/
+        );
+
+        process.env.PAYMENT_MODE = "live";
+        delete require.cache[require.resolve(configPath)];
+        assert.throws(() => require(configPath), /Invalid PAYMENT_MODE/);
+    } finally {
+        if (previousEnvironment.mode === undefined) {
+            delete process.env.PAYMENT_MODE;
+        } else {
+            process.env.PAYMENT_MODE = previousEnvironment.mode;
+        }
+        if (previousEnvironment.apiKey === undefined) {
+            delete process.env.DHMAD_API_KEY;
+        } else {
+            process.env.DHMAD_API_KEY = previousEnvironment.apiKey;
+        }
+        if (previousEnvironment.webhookSecret === undefined) {
+            delete process.env.DHMAD_WEBHOOK_SECRET;
+        } else {
+            process.env.DHMAD_WEBHOOK_SECRET = previousEnvironment.webhookSecret;
+        }
+        if (previousEnvironment.redirectUrl === undefined) {
+            delete process.env.DHMAD_REDIRECT_URL;
+        } else {
+            process.env.DHMAD_REDIRECT_URL = previousEnvironment.redirectUrl;
+        }
+        delete require.cache[require.resolve(configPath)];
+    }
 });

@@ -2,7 +2,7 @@
 const axios = require("axios");
 const { auth, db } = require("../config/firebase");
 const { FieldValue } = require("firebase-admin/firestore");
-const { removeToken } = require("./notificationService");
+const { removeToken, notifyAdminsOfNewUser } = require("./notificationService");
 
 // Register
 const registerUser = async ({
@@ -18,6 +18,8 @@ const registerUser = async ({
         displayName: fullName,
         emailVerified: false
     });
+
+    let createdUser;
 
     try {
         const userProfile = {
@@ -65,7 +67,7 @@ const registerUser = async ({
 
         await batch.commit();
 
-        return {
+        createdUser = {
             uid: userRecord.uid,
             fullName,
             email,
@@ -78,6 +80,15 @@ const registerUser = async ({
         await auth.deleteUser(userRecord.uid);
         throw error;
     }
+
+    // The account now exists in Firebase Auth and Firestore: inform the
+    // administrators. Not awaited and never throws, so it cannot delay or
+    // undo the registration.
+    if (typeof notifyAdminsOfNewUser === "function") {
+        void notifyAdminsOfNewUser(createdUser);
+    }
+
+    return createdUser;
 };
 
 // Login
@@ -154,9 +165,101 @@ const logoutUser = async (uid, fcmToken) => {
     };
 };
 
+// --------------------------------------------------
+// PASSWORD (Firebase Identity Toolkit REST API: the same official endpoints
+// the Firebase client SDK calls for reauthenticateWithCredential,
+// updatePassword and sendPasswordResetEmail). The web app has no Firebase
+// client SDK and no web API key, so these calls stay on the server.
+// Passwords are only forwarded to Firebase: never stored, never logged.
+// --------------------------------------------------
+
+const identityToolkit = (method, body) => {
+    const apiKey = process.env.FIREBASE_WEB_API_KEY;
+
+    if (!apiKey) {
+        throw new Error("FIREBASE_WEB_API_KEY is missing.");
+    }
+
+    return axios.post(
+        `https://identitytoolkit.googleapis.com/v1/accounts:${method}?key=${apiKey}`,
+        body,
+        { timeout: 15000 }
+    );
+};
+
+// Firebase error code (e.g. "INVALID_PASSWORD", "WEAK_PASSWORD : ...").
+const firebaseCode = (error) =>
+    String(error?.response?.data?.error?.message || "").split(" ")[0].trim();
+
+// Change the signed-in user's password.
+// 1. Reauthentication with the current password (signInWithPassword):
+//    proves the person at the keyboard knows it, even with a stolen token.
+// 2. accounts:update with that fresh idToken (official updatePassword).
+//    Firebase then invalidates the older sessions of this account and
+//    returns new tokens, so the current browser stays signed in.
+const changePassword = async ({ uid, email, currentPassword, newPassword }) => {
+    let session;
+
+    try {
+        session = await identityToolkit("signInWithPassword", {
+            email,
+            password: currentPassword,
+            returnSecureToken: true
+        });
+    } catch (error) {
+        const code = firebaseCode(error);
+
+        if (["INVALID_PASSWORD", "INVALID_LOGIN_CREDENTIALS", "EMAIL_NOT_FOUND"].includes(code)) {
+            throw Object.assign(new Error("CURRENT_PASSWORD_INVALID"), { code: "CURRENT_PASSWORD_INVALID" });
+        }
+
+        throw error;
+    }
+
+    if (session.data.localId !== uid) {
+        throw Object.assign(new Error("CURRENT_PASSWORD_INVALID"), { code: "CURRENT_PASSWORD_INVALID" });
+    }
+
+    const response = await identityToolkit("update", {
+        idToken: session.data.idToken,
+        password: newPassword,
+        returnSecureToken: true
+    });
+
+    return {
+        idToken: response.data.idToken,
+        refreshToken: response.data.refreshToken,
+        expiresIn: response.data.expiresIn
+    };
+};
+
+// Send Firebase's official password reset e-mail (sendOobCode).
+// An unknown address is not an error for the caller: the answer never tells
+// whether an account exists.
+const sendPasswordReset = async (email) => {
+    try {
+        await identityToolkit("sendOobCode", {
+            requestType: "PASSWORD_RESET",
+            email
+        });
+    } catch (error) {
+        // Firebase answered with a per-address refusal (unknown e-mail, quota
+        // for this address...): hidden from the caller on purpose.
+        if (error.response && error.response.status < 500) {
+            console.error("Password reset refused by Firebase:", firebaseCode(error) || error.response.status);
+            return;
+        }
+
+        throw error;
+    }
+};
+
 module.exports = {
     registerUser,
     loginUser,
     getUserProfile,
-    logoutUser
+    logoutUser,
+    changePassword,
+    sendPasswordReset,
+    firebaseCode
 };

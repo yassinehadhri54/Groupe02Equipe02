@@ -84,7 +84,13 @@ const removeToken = async (uid, token) => {
 // or payment operation that already succeeded.
 // --------------------------------------------------
 
-const notifyUser = async (uid, { title, body, type, data = {} }) => {
+// Firestore "ALREADY_EXISTS" error code (gRPC 6).
+const isAlreadyExists = (error) =>
+    error?.code === 6 || error?.code === "already-exists";
+
+// `id` (optional) makes the notification idempotent: a second call with the
+// same id stores nothing and pushes nothing.
+const notifyUser = async (uid, { title, body, type, data = {}, id = null }) => {
     if (!uid) {
         return { stored: false, sent: 0 };
     }
@@ -93,7 +99,7 @@ const notifyUser = async (uid, { title, body, type, data = {} }) => {
 
     // 1. Store the notification (in-app list for web and mobile)
     try {
-        await notificationsCollection.add({
+        const notification = {
             userId: uid,
             type,
             title,
@@ -101,9 +107,18 @@ const notifyUser = async (uid, { title, body, type, data = {} }) => {
             data,
             read: false,
             createdAt: FieldValue.serverTimestamp()
-        });
+        };
+
+        if (id) {
+            await notificationsCollection.doc(id).create(notification);
+        } else {
+            await notificationsCollection.add(notification);
+        }
         result.stored = true;
     } catch (error) {
+        if (isAlreadyExists(error)) {
+            return { ...result, duplicate: true };
+        }
         console.error("Store notification error:", error.message);
     }
 
@@ -172,6 +187,48 @@ const notifyShopOwner = async (shopId, message) => {
     }
 };
 
+// Tell every active administrator that a new account was created.
+// Called only after the account exists. Shares no e-mail address.
+// Never throws: a notification failure must not break a registration.
+const notifyAdminsOfNewUser = async (newUser) => {
+    try {
+        if (!newUser?.uid) {
+            return { admins: 0, stored: 0 };
+        }
+
+        const adminsSnapshot = await usersCollection
+            .where("role", "==", "admin")
+            .where("status", "==", "active")
+            .get();
+
+        const results = await Promise.all(
+            adminsSnapshot.docs
+                .map((doc) => doc.id)
+                .filter((adminId) => adminId !== newUser.uid)
+                .map((adminId) => notifyUser(adminId, {
+                    id: `newUser_${adminId}_${newUser.uid}`,
+                    type: "new_user",
+                    title: "Nouveau compte créé",
+                    body: "Un nouvel utilisateur vient de rejoindre CampusSave.",
+                    data: {
+                        userId: newUser.uid,
+                        fullName: newUser.fullName || "",
+                        role: newUser.role || "",
+                        status: newUser.status || ""
+                    }
+                }))
+        );
+
+        return {
+            admins: results.length,
+            stored: results.filter((result) => result.stored).length
+        };
+    } catch (error) {
+        console.error("Notify admins error:", error.message);
+        return { admins: 0, stored: 0 };
+    }
+};
+
 // --------------------------------------------------
 // IN-APP NOTIFICATIONS (authenticated user only)
 // --------------------------------------------------
@@ -222,6 +279,7 @@ module.exports = {
     removeToken,
     notifyUser,
     notifyShopOwner,
+    notifyAdminsOfNewUser,
     getMyNotifications,
     markAsRead
 };

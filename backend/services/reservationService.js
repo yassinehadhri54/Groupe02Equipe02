@@ -22,6 +22,30 @@ const usersCollection = db.collection("users");
 // (awarded once, when the merchant validates the QR code).
 const ECO_POINTS_PER_ITEM = 10;
 
+const restoreReservationStock = async (transaction, reservation) => {
+    const offerRef = offersCollection.doc(reservation.offerId);
+    const offerSnapshot = await transaction.get(offerRef);
+
+    // A hard-deleted offer has no stock document to restore.
+    if (!offerSnapshot.exists) return;
+
+    const currentQuantity = Number(offerSnapshot.data().availableQuantity);
+    const reservationQuantity = Number(reservation.quantity);
+
+    if (
+        !Number.isFinite(currentQuantity) ||
+        !Number.isFinite(reservationQuantity) ||
+        reservationQuantity <= 0
+    ) {
+        throw new Error("Invalid offer quantity.");
+    }
+
+    transaction.update(offerRef, {
+        availableQuantity: currentQuantity + reservationQuantity,
+        updatedAt: FieldValue.serverTimestamp()
+    });
+};
+
 // Create a reservation
 const createReservation = async (studentId, offerId, quantity) => {
     if (!studentId || !offerId) {
@@ -107,6 +131,9 @@ const createReservation = async (studentId, offerId, quantity) => {
             ...(Number(offer.originalPrice) >= unitPrice
                 ? { originalUnitPrice: Number(offer.originalPrice) }
                 : {}),
+            // Pickup window copied for the student's reservation and QR screens.
+            ...(offer.pickupStart ? { pickupStart: offer.pickupStart } : {}),
+            ...(offer.pickupEnd ? { pickupEnd: offer.pickupEnd } : {}),
             quantity: requestedQuantity,
             unitPrice,
             totalPrice,
@@ -256,24 +283,7 @@ const updateReservationStatus = async (
                 );
             }
 
-            const offerRef = offersCollection.doc(reservation.offerId);
-            const offerSnapshot = await transaction.get(offerRef);
-
-            // An offer removed from the database (older hard delete) has no
-            // stock to return: the reservation is still rejected.
-            if (offerSnapshot.exists) {
-                const currentQuantity = Number(offerSnapshot.data().availableQuantity);
-
-                if (!Number.isFinite(currentQuantity)) {
-                    throw new Error("Invalid offer quantity.");
-                }
-
-                transaction.update(offerRef, {
-                    availableQuantity:
-                        currentQuantity + Number(reservation.quantity),
-                    updatedAt: FieldValue.serverTimestamp()
-                });
-            }
+            await restoreReservationStock(transaction, reservation);
         }
 
         transaction.update(reservationRef, {
@@ -290,7 +300,55 @@ const updateReservationStatus = async (
 };
 
 
-// Generate or refresh a student's QR Code.
+// --------------------------------------------------
+// QR CODE TOKENS
+// One stable QR code per reservation: the token is an HMAC of the
+// reservation ID and a random nonce, keyed with QR_TOKEN_SECRET (backend
+// only). Firestore stores the nonce and the SHA-256 hash of the token, never
+// the token itself, so the same QR can be shown or downloaded again and
+// still be valid. Without QR_TOKEN_SECRET a random token is issued on each
+// request (previous behaviour: showing the QR again replaces the old one).
+// --------------------------------------------------
+
+const hashToken = (token) =>
+    crypto.createHash("sha256").update(token).digest("hex");
+
+const qrSecret = () => {
+    const secret = process.env.QR_TOKEN_SECRET;
+    return typeof secret === "string" && secret.length >= 32 ? secret : null;
+};
+
+const deriveQrToken = (secret, reservationId, nonce) =>
+    crypto
+        .createHmac("sha256", secret)
+        .update(`campussave-qr:v1:${reservationId}:${nonce}`)
+        .digest("hex");
+
+const assertQrAllowed = (reservation, studentId) => {
+    if (reservation.studentId !== studentId) {
+        throw new Error(
+            "You are not allowed to access this reservation."
+        );
+    }
+
+    if (reservation.paymentStatus !== "paid") {
+        throw new Error(
+            "Reservation must be paid before generating QR Code."
+        );
+    }
+
+    if (
+        ["cancelled", "rejected", "completed"].includes(
+            reservation.status
+        )
+    ) {
+        throw new Error(
+            "QR Code cannot be generated for this reservation."
+        );
+    }
+};
+
+// Get (or create once) the student's QR Code for a paid reservation.
 // The raw token is returned to the student but only its hash is stored.
 const generateReservationQR = async (studentId, reservationId) => {
     if (!studentId || !reservationId) {
@@ -298,18 +356,47 @@ const generateReservationQR = async (studentId, reservationId) => {
     }
 
     const reservationRef = reservationsCollection.doc(reservationId);
+    const secret = qrSecret();
 
-    // Generate a new unpredictable token.
-    const token = crypto.randomBytes(32).toString("hex");
+    // Same QR as before when it is still valid: nothing is written.
+    if (secret) {
+        const snapshot = await reservationRef.get();
 
-    // Store only the SHA-256 hash.
-    const tokenHash = crypto
-        .createHash("sha256")
-        .update(token)
-        .digest("hex");
+        if (!snapshot.exists) {
+            throw new Error("Reservation not found.");
+        }
 
-    // Convert token into a QR image.
-    const qrCodeDataURL = await QRCode.toDataURL(token);
+        const reservation = snapshot.data();
+        assertQrAllowed(reservation, studentId);
+
+        const nonce = reservation.qr?.nonce;
+
+        if (typeof nonce === "string" && !reservation.qr?.usedAt) {
+            const existingToken = deriveQrToken(secret, reservationId, nonce);
+
+            if (hashToken(existingToken) === reservation.qr.tokenHash) {
+                return {
+                    reservationId,
+                    status: reservation.status,
+                    paymentStatus: reservation.paymentStatus,
+                    token: existingToken,
+                    qrCode: await QRCode.toDataURL(existingToken, { margin: 2, width: 512 })
+                };
+            }
+        }
+    }
+
+    const nonce = crypto.randomBytes(16).toString("hex");
+
+    // Stable token with a secret, otherwise a new unpredictable one.
+    const token = secret
+        ? deriveQrToken(secret, reservationId, nonce)
+        : crypto.randomBytes(32).toString("hex");
+
+    const tokenHash = hashToken(token);
+
+    // Convert token into a QR image (large enough for a phone camera).
+    const qrCodeDataURL = await QRCode.toDataURL(token, { margin: 2, width: 512 });
 
     const result = await db.runTransaction(async (transaction) => {
         const reservationSnapshot = await transaction.get(reservationRef);
@@ -319,32 +406,26 @@ const generateReservationQR = async (studentId, reservationId) => {
         }
 
         const reservation = reservationSnapshot.data();
+        assertQrAllowed(reservation, studentId);
 
-        if (reservation.studentId !== studentId) {
-            throw new Error(
-                "You are not allowed to access this reservation."
-            );
-        }
+        // Another request created the stable QR meanwhile: keep it.
+        if (secret && typeof reservation.qr?.nonce === "string" && !reservation.qr?.usedAt) {
+            const existingToken = deriveQrToken(secret, reservationId, reservation.qr.nonce);
 
-        if (reservation.paymentStatus !== "paid") {
-            throw new Error(
-                "Reservation must be paid before generating QR Code."
-            );
-        }
-
-        if (
-            ["cancelled", "rejected", "completed"].includes(
-                reservation.status
-            )
-        ) {
-            throw new Error(
-                "QR Code cannot be generated for this reservation."
-            );
+            if (hashToken(existingToken) === reservation.qr.tokenHash) {
+                return {
+                    reservationId,
+                    status: reservation.status,
+                    paymentStatus: reservation.paymentStatus,
+                    token: existingToken
+                };
+            }
         }
 
         transaction.update(reservationRef, {
             qr: {
                 tokenHash,
+                ...(secret ? { nonce } : {}),
                 generatedAt: FieldValue.serverTimestamp(),
                 usedAt: null
             },
@@ -354,7 +435,8 @@ const generateReservationQR = async (studentId, reservationId) => {
         return {
             reservationId,
             status: reservation.status,
-            paymentStatus: reservation.paymentStatus
+            paymentStatus: reservation.paymentStatus,
+            token
         };
     });
 
@@ -362,14 +444,15 @@ const generateReservationQR = async (studentId, reservationId) => {
         ...result,
         // Raw token = content of the QR image. Only the student receives it;
         // clients may render the QR themselves or show the image.
-        token,
-        qrCode: qrCodeDataURL
+        qrCode: result.token === token
+            ? qrCodeDataURL
+            : await QRCode.toDataURL(result.token, { margin: 2, width: 512 })
     };
 };
 
 
-// Merchant verifies the QR Code and completes the reservation.
-const verifyReservationQR = async (merchantId, token) => {
+// Find the reservation of a scanned QR token (hash lookup).
+const findQrReservationRef = async (token) => {
     if (
         typeof token !== "string" ||
         !/^[a-f0-9]{64}$/i.test(token)
@@ -377,12 +460,8 @@ const verifyReservationQR = async (merchantId, token) => {
         throw new Error("Invalid QR Code.");
     }
 
-    const tokenHash = crypto
-        .createHash("sha256")
-        .update(token)
-        .digest("hex");
+    const tokenHash = hashToken(token.toLowerCase());
 
-    // Find the reservation using the stored token hash.
     const matchingReservations = await reservationsCollection
         .where("qr.tokenHash", "==", tokenHash)
         .limit(1)
@@ -392,56 +471,102 @@ const verifyReservationQR = async (merchantId, token) => {
         throw new Error("Invalid or expired QR Code.");
     }
 
-    const reservationRef = matchingReservations.docs[0].ref;
+    return { reservationRef: matchingReservations.docs[0].ref, tokenHash };
+};
+
+// Every rule a pickup must pass; used by the preview and by the completion.
+// A paid reservation is confirmed by the payment itself; older paid
+// reservations still marked "pending" are accepted too (the scan confirms).
+const checkQrPickup = async (transaction, reservationSnapshot, tokenHash, merchantId) => {
+    if (!reservationSnapshot.exists) {
+        throw new Error("Reservation not found.");
+    }
+
+    const reservation = reservationSnapshot.data();
+
+    // Verify token again inside the transaction.
+    if (reservation.qr?.tokenHash !== tokenHash) {
+        throw new Error("Invalid or expired QR Code.");
+    }
+
+    if (reservation.qr?.usedAt) {
+        throw new Error("QR Code has already been used.");
+    }
+
+    if (reservation.status === "completed") {
+        throw new Error("Reservation has already been picked up.");
+    }
+
+    if (reservation.paymentStatus !== "paid") {
+        throw new Error("Reservation is not paid.");
+    }
+
+    if (!["confirmed", "pending"].includes(reservation.status)) {
+        throw new Error(
+            "Only confirmed reservations can be completed."
+        );
+    }
+
+    const shopSnapshot = await transaction.get(shopsCollection.doc(reservation.shopId));
+
+    if (!shopSnapshot.exists) {
+        throw new Error("Shop not found.");
+    }
+
+    const shop = shopSnapshot.data();
+    const shopMerchantId =
+        shop.merchantId || shop.ownerId || shop.userId;
+
+    if (shopMerchantId !== merchantId) {
+        throw new Error(
+            "You are not allowed to verify this reservation."
+        );
+    }
+
+    const studentRef = usersCollection.doc(reservation.studentId);
+    const student = await transaction.get(studentRef);
+
+    return { reservation, shop, studentRef, student };
+};
+
+// Data a merchant may see about a pickup (no e-mail, no student ID).
+const describePickup = (reservationId, { reservation, shop, student }) => ({
+    reservationId,
+    offerName: reservation.offerName || "",
+    shopName: reservation.shopName || shop.name || "",
+    quantity: reservation.quantity,
+    totalPrice: reservation.totalPrice,
+    studentName: student.exists ? student.data().fullName || "" : "",
+    paymentStatus: reservation.paymentStatus,
+    status: reservation.status,
+    pickupStatus: reservation.status === "completed" ? "completed" : "awaiting_pickup"
+});
+
+// Merchant scans a QR Code: checks it and shows the reservation, changes nothing.
+const previewReservationQR = async (merchantId, token) => {
+    const { reservationRef, tokenHash } = await findQrReservationRef(token);
 
     return db.runTransaction(async (transaction) => {
         const reservationSnapshot = await transaction.get(reservationRef);
+        const context = await checkQrPickup(transaction, reservationSnapshot, tokenHash, merchantId);
 
-        if (!reservationSnapshot.exists) {
-            throw new Error("Reservation not found.");
-        }
+        return {
+            ...describePickup(reservationRef.id, context),
+            message: "QR Code valid. Reservation ready for pickup."
+        };
+    });
+};
 
-        const reservation = reservationSnapshot.data();
+// Merchant verifies the QR Code and completes the reservation.
+const verifyReservationQR = async (merchantId, token) => {
+    const { reservationRef, tokenHash } = await findQrReservationRef(token);
 
-        // Verify token again inside the transaction.
-        if (reservation.qr?.tokenHash !== tokenHash) {
-            throw new Error("Invalid or expired QR Code.");
-        }
-
-        if (reservation.qr?.usedAt) {
-            throw new Error("QR Code has already been used.");
-        }
-
-        if (reservation.paymentStatus !== "paid") {
-            throw new Error("Reservation is not paid.");
-        }
-
-        if (reservation.status !== "confirmed") {
-            throw new Error(
-                "Only confirmed reservations can be completed."
-            );
-        }
-
-        const shopRef = shopsCollection.doc(reservation.shopId);
-        const shopSnapshot = await transaction.get(shopRef);
-
-        if (!shopSnapshot.exists) {
-            throw new Error("Shop not found.");
-        }
-
-        const shop = shopSnapshot.data();
-        const shopMerchantId =
-            shop.merchantId || shop.ownerId || shop.userId;
-
-        if (shopMerchantId !== merchantId) {
-            throw new Error(
-                "You are not allowed to verify this reservation."
-            );
-        }
+    return db.runTransaction(async (transaction) => {
+        const reservationSnapshot = await transaction.get(reservationRef);
+        const context = await checkQrPickup(transaction, reservationSnapshot, tokenHash, merchantId);
+        const { reservation, studentRef, student } = context;
 
         const quantity = Number(reservation.quantity);
-        const studentRef = usersCollection.doc(reservation.studentId);
-        const student = await transaction.get(studentRef);
         const ecoPointsEarned =
             student.exists && student.data().role === "student" &&
             Number.isSafeInteger(quantity * ECO_POINTS_PER_ITEM) && Number.isInteger(quantity) && quantity > 0
@@ -467,15 +592,45 @@ const verifyReservationQR = async (merchantId, token) => {
         }
 
         return {
-            reservationId: reservationRef.id,
+            ...describePickup(reservationRef.id, context),
             status: "completed",
             paymentStatus: "paid",
+            pickupStatus: "completed",
             ecoPointsEarned,
             message: "QR Code verified. Reservation completed successfully."
         };
     });
 };
 
+
+const cancelRefundedReservation = async (
+    transaction,
+    reservationRef,
+    reservationSnapshot
+) => {
+    if (!reservationSnapshot.exists) {
+        throw new Error("Reservation not found.");
+    }
+
+    const reservation = reservationSnapshot.data();
+
+    if (reservation.status === "completed") return false;
+    if (["cancelled", "rejected"].includes(reservation.status)) return false;
+
+    if (!["pending", "confirmed"].includes(reservation.status)) {
+        throw new Error("Reservation cannot be cancelled after refund.");
+    }
+
+    await restoreReservationStock(transaction, reservation);
+
+    transaction.update(reservationRef, {
+        status: "cancelled",
+        paymentStatus: "refunded",
+        updatedAt: FieldValue.serverTimestamp()
+    });
+
+    return true;
+};
 
 // Student cancels a pending reservation
 const cancelReservation = async (studentId, reservationId) => {
@@ -512,24 +667,7 @@ const cancelReservation = async (studentId, reservationId) => {
             );
         }
 
-        const offerRef = offersCollection.doc(reservation.offerId);
-        const offerSnapshot = await transaction.get(offerRef);
-
-        // An offer removed from the database (older hard delete) has no
-        // stock to return: the reservation is still cancelled.
-        if (offerSnapshot.exists) {
-            const currentQuantity = Number(offerSnapshot.data().availableQuantity);
-
-            if (!Number.isFinite(currentQuantity)) {
-                throw new Error("Invalid offer quantity.");
-            }
-
-            transaction.update(offerRef, {
-                availableQuantity:
-                    currentQuantity + Number(reservation.quantity),
-                updatedAt: FieldValue.serverTimestamp()
-            });
-        }
+        await restoreReservationStock(transaction, reservation);
 
         transaction.update(reservationRef, {
             status: "cancelled",
@@ -608,10 +746,12 @@ const withPickupNotification = async (...args) => {
 
         const reservation = snapshot.data();
 
+        // Fixed id: one notification per pickup, whatever happens.
         await notificationService.notifyUser(reservation.studentId, {
+            id: `reservation_completed_${result.reservationId}`,
             type: "reservation_completed",
-            title: "Commande récupérée",
-            body: `Merci ! ${describe(reservation)} chez ${reservation.shopName} a bien été récupérée.` +
+            title: "Récupération confirmée",
+            body: "Votre commande a été récupérée avec succès. Merci de participer à la réduction du gaspillage alimentaire !" +
                 (result.ecoPointsEarned ? ` +${result.ecoPointsEarned} EcoPoints.` : ""),
             data: { reservationId: result.reservationId }
         });
@@ -622,12 +762,14 @@ const withPickupNotification = async (...args) => {
 
 module.exports = {
     ECO_POINTS_PER_ITEM,
+    cancelRefundedReservation,
     createReservation: withCreatedNotification,
     getMyReservations,
     getMerchantReservations,
     getMerchantReservationContext,
     updateReservationStatus: withStatusNotification,
     generateReservationQR,
+    previewReservationQR,
     verifyReservationQR: withPickupNotification,
     cancelReservation: withCancelNotification
 };

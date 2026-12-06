@@ -44,6 +44,14 @@ router.get(
     reservationController.getMerchantReservations
 );
 
+// Shows what a scanned QR Code refers to; the pickup is done by /verify-qr.
+router.post(
+    "/check-qr",
+    verifyToken,
+    verifyRole("merchant"),
+    reservationController.previewReservationQR
+);
+
 router.post(
     "/verify-qr",
     verifyToken,

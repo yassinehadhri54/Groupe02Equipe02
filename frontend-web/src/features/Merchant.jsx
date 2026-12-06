@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api } from '../services/api'
 import { useAction, useResource } from '../hooks/useResource'
+// useAction: one request at a time (double scans or taps send nothing more).
 import { Card, Confirm, Dialog, Empty, Failure, OfferSummary, ReservationSummary, Resource } from '../components/shared'
-import { date, keyOf, label } from '../components/format'
+import { keyOf, label } from '../components/format'
 
 const readShop = () => api.myShop().catch(error => {
   if (error.response?.status === 404) return { data: null }
@@ -149,30 +150,72 @@ function MerchantReservations() {
   </section>
 }
 
+// Pickup in two server-checked steps: the scan shows the reservation
+// (nothing changes), then the merchant confirms the pickup once.
+function PickupDetails({ pickup }) {
+  return <dl className="cs-receipt is-compact">
+    <div><dt>Référence</dt><dd>{pickup.reservationId}</dd></div>
+    {pickup.offerName && <div><dt>Offre</dt><dd>{pickup.quantity ? `${pickup.quantity} × ` : ''}{pickup.offerName}</dd></div>}
+    {pickup.studentName && <div><dt>Étudiant</dt><dd>{pickup.studentName}</dd></div>}
+    <div><dt>Paiement</dt><dd><span className="cs-pill is-success">{label(pickup.paymentStatus)}</span></dd></div>
+    <div><dt>Récupération</dt><dd><span className="cs-pill">{pickup.pickupStatus === 'completed' ? 'Récupérée' : 'En attente de retrait'}</span></dd></div>
+  </dl>
+}
+
 export function Pickup() {
   const [token, setToken] = useState('')
   const [camera, setCamera] = useState(false)
-  const [confirm, setConfirm] = useState(false)
+  const [preview, setPreview] = useState(null)
   const [result, setResult] = useState(null)
-  const onRead = useCallback(code => { setToken(code); setCamera(false) }, [])
-  return <section><h2>Vérifier un retrait</h2><Card>
-    <button onClick={() => setCamera(active => !active)}>{camera ? 'Fermer la caméra' : 'Scanner le QR avec la caméra'}</button>
-    {camera && <Scanner onRead={onRead} />}
-    <form onSubmit={event => { event.preventDefault(); setResult(null); setConfirm(true); setCamera(false) }}>
-      <label>Code de retrait<input type="password" value={token} onChange={event => setToken(event.target.value.trim())}
-        required autoComplete="off" spellCheck="false" /></label>
-      <button className="cs-primary" disabled={!token}>Vérifier le retrait</button>
-    </form>
-    {result && <p role="status">Retrait validé · Réservation {result.reservationId}
-      {result.completedAt && ' · ' + date(result.completedAt)}
-      {Number.isFinite(result.ecoPointsEarned) && ' · ' + result.ecoPointsEarned + ' EcoPoints attribués'}</p>}
-  </Card>
-    {confirm && <Confirm title="Valider définitivement ce retrait ?" onClose={() => setConfirm(false)}
-      submitLabel="Valider le retrait" onConfirm={async () => {
-        const { data } = await api.verifyQr(token)
-        setToken(''); setResult(data)
-      }}><p>Présentez le panier au client après confirmation par le serveur.</p></Confirm>}
-  </section>
+  const { run: runCheck, ...check } = useAction()
+  const complete = useAction()
+
+  const verify = useCallback(code => {
+    setResult(null)
+    setPreview(null)
+    void runCheck(async () => {
+      const { data } = await api.checkQr(code)
+      setPreview({ ...data, token: code })
+    })
+  }, [runCheck])
+  const onRead = useCallback(code => { setToken(code); setCamera(false); verify(code) }, [verify])
+  const reset = () => { setToken(''); setPreview(null); setResult(null) }
+
+  return <section className="cs-pickup"><h2>Vérifier un retrait</h2><Card>
+    {!preview && !result && <>
+      <button onClick={() => setCamera(active => !active)}>{camera ? 'Fermer la caméra' : 'Scanner le QR avec la caméra'}</button>
+      {camera && <Scanner onRead={onRead} />}
+      <form onSubmit={event => { event.preventDefault(); setCamera(false); verify(token) }}>
+        <label>Code de retrait<input type="password" value={token} onChange={event => setToken(event.target.value.trim())}
+          required autoComplete="off" spellCheck="false" /></label>
+        <button className="cs-primary" disabled={!token || check.pending}>{check.pending ? 'Vérification…' : 'Vérifier le retrait'}</button>
+      </form>
+      <Failure message={check.error} />
+    </>}
+
+    {preview && !result && <div className="cs-pickup-result" role="status">
+      <span className="cs-state-icon is-success" aria-hidden="true">✓</span>
+      <h3>Réservation vérifiée avec succès !</h3>
+      <PickupDetails pickup={preview} />
+      <p className="cs-muted">Remettez la commande puis confirmez la récupération. Le QR Code ne pourra plus être utilisé.</p>
+      <Failure message={complete.error} />
+      <div className="cs-actions">
+        <button className="cs-primary" disabled={complete.pending} onClick={() => complete.run(async () => {
+          const { data } = await api.verifyQr(preview.token)
+          setToken(''); setPreview(null); setResult(data)
+        })}>{complete.pending ? 'Confirmation…' : 'Confirmer la récupération'}</button>
+        <button disabled={complete.pending} onClick={reset}>Annuler</button>
+      </div>
+    </div>}
+
+    {result && <div className="cs-pickup-result" role="status">
+      <span className="cs-state-icon is-success" aria-hidden="true">✓</span>
+      <h3>Récupération confirmée</h3>
+      <PickupDetails pickup={result} />
+      {Number.isFinite(result.ecoPointsEarned) && <p>{result.ecoPointsEarned} EcoPoints attribués à l’étudiant.</p>}
+      <div className="cs-actions"><button className="cs-primary" onClick={reset}>Scanner un autre QR Code</button></div>
+    </div>}
+  </Card></section>
 }
 function Scanner({ onRead }) {
   const video = useRef(null)

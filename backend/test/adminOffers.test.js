@@ -91,16 +91,16 @@ const auth = {
 
 // Replace all application access to Firebase and FCM before loading the real routers.
 const load = Module._load;
-let authRoutes, adminRoutes, offerRoutes, reservationRoutes, paymentRoutes, dashboardRoutes;
+let authRoutes, adminRoutes, offerRoutes, reservationRoutes, paymentRoutes, dashboardRoutes, reservationService;
 try {
     Module._load = function (name, parent, isMain) {
         if (name === "../config/firebase") return { auth, db };
         if (name === "./notificationService") {
             return { notifyShopOwner: async () => {}, notifyUser: async () => {} };
         }
-        if (name === "../config/konnect") return { mode: "mock" };
+        if (name === "../config/dhmad") return { mode: "mock" };
         if (name === "axios") {
-            return { create: () => assert.fail("The mock scenario must never contact Konnect") };
+            return { create: () => assert.fail("The mock scenario must never contact a payment provider") };
         }
         return load.call(this, name, parent, isMain);
     };
@@ -108,6 +108,7 @@ try {
     adminRoutes = require("../routes/adminOfferRoutes");
     offerRoutes = require("../routes/offerRoutes");
     reservationRoutes = require("../routes/reservationRoutes");
+    reservationService = require("../services/reservationService");
     paymentRoutes = require("../routes/paymentRoutes");
     dashboardRoutes = require("../routes/dashboardRoutes");
 } finally {
@@ -305,6 +306,47 @@ test("lifting the admin block still respects shop approval, stock, lifecycle and
     }
 });
 
+test("full-refund cancellation restores stock once without relaxing student cancellation", async () => {
+    data.set("offers/refund-offer", { availableQuantity: 2 });
+    data.set("reservations/refunded", {
+        studentId: "student",
+        offerId: "refund-offer",
+        quantity: 3,
+        status: "confirmed",
+        paymentStatus: "paid"
+    });
+
+    const reservationRef = db.collection("reservations").doc("refunded");
+    const cancelForRefund = () => db.runTransaction(async (transaction) => {
+        const snapshot = await transaction.get(reservationRef);
+        return reservationService.cancelRefundedReservation(
+            transaction,
+            reservationRef,
+            snapshot
+        );
+    });
+
+    assert.equal(await cancelForRefund(), true);
+    assert.equal(data.get("reservations/refunded").status, "cancelled");
+    assert.equal(data.get("reservations/refunded").paymentStatus, "refunded");
+    assert.equal(data.get("offers/refund-offer").availableQuantity, 5);
+    assert.equal(await cancelForRefund(), false);
+    assert.equal(data.get("offers/refund-offer").availableQuantity, 5);
+
+    data.set("reservations/paid-pending", {
+        studentId: "student",
+        offerId: "refund-offer",
+        quantity: 1,
+        status: "pending",
+        paymentStatus: "paid"
+    });
+    await assert.rejects(
+        reservationService.cancelReservation("student", "paid-pending"),
+        /Cannot cancel a reservation while payment is in progress or paid/
+    );
+    assert.equal(data.get("offers/refund-offer").availableQuantity, 5);
+});
+
 test("merchant can still create and delete an unmoderated offer", async () => {
     const created = await request("/api/offers", {
         method: "POST", token: "merchant",
@@ -368,34 +410,80 @@ test("three-role journey completes with mock payment and single-use QR after mod
     assert.equal(repeated.body.data.paymentId, paymentId);
     assert.equal((await post(`/api/payments/${paymentId}/confirm-mock`, student)).body.data.status, "paid");
     assert.equal((await request(`/api/payments/${paymentId}`, student)).body.data.status, "paid");
-    assert.equal(data.get(`reservations/${id}`).status, "pending");
+    // The verified payment confirms the reservation: no extra merchant step.
+    assert.equal(data.get(`reservations/${id}`).status, "confirmed");
     assert.equal(data.get(`reservations/${id}`).paymentStatus, "paid");
+    assert.equal((await post(`/api/payments/${paymentId}/confirm-mock`, student)).body.data.status, "paid");
+    assert.equal(data.get(`users/student`).ecoPoints ?? 0, 0);
 
     const orders = await request("/api/reservations/merchant", merchant);
     assert.equal(orders.body.data.find(r => r.reservationId === id).paymentStatus, "paid");
-    const qr = await request(`${bookingPath}/qr`, student);
-    assert.equal(qr.status, 200);
-    assert.match(qr.body.data.qrCode, /^data:image\/png;base64,/);
-    assert.match(qr.body.data.token, /^[a-f0-9]{64}$/);
-    const storedQr = data.get(`reservations/${id}`).qr;
-    assert.notEqual(storedQr.tokenHash, qr.body.data.token);
-    assert.equal(storedQr.usedAt, null);
-    const pickup = token => post("/api/reservations/verify-qr", merchant, { token });
-    assert.equal((await pickup("invalide")).status, 400);
-    assert.equal((await pickup(qr.body.data.token)).status, 400);
 
-    assert.equal((await request(`${bookingPath}/status`, {
-        ...merchant, method: "PUT", body: { status: "confirmed" }
-    })).body.data.status, "confirmed");
-    const completed = await pickup(qr.body.data.token);
-    assert.equal(completed.status, 200);
-    assert.equal(completed.body.data.status, "completed");
-    assert.equal(completed.body.data.paymentStatus, "paid");
-    assert.ok(data.get(`reservations/${id}`).qr.usedAt);
-    const replay = await pickup(qr.body.data.token);
-    assert.equal(replay.status, 400);
-    assert.match(replay.body.message, /already been used/);
-    assert.equal(data.get(`offers/${offerId}`).availableQuantity, 1);
+    // The in-memory store keeps FieldValue.increment(n) as written: read n.
+    const earned = value => typeof value === "object" && value !== null ? value.operand : value ?? 0;
+
+    // One stable QR per reservation (shown again or downloaded: same code).
+    const previousSecret = process.env.QR_TOKEN_SECRET;
+    process.env.QR_TOKEN_SECRET = "test-qr-secret-".repeat(4);
+    try {
+        const qr = await request(`${bookingPath}/qr`, student);
+        assert.equal(qr.status, 200);
+        assert.match(qr.body.data.qrCode, /^data:image\/png;base64,/);
+        assert.match(qr.body.data.token, /^[a-f0-9]{64}$/);
+        const storedQr = data.get(`reservations/${id}`).qr;
+        assert.notEqual(storedQr.tokenHash, qr.body.data.token);
+        assert.equal(JSON.stringify(storedQr).includes(qr.body.data.token), false);
+        assert.equal(storedQr.usedAt, null);
+        assert.equal((await request(`${bookingPath}/qr`, student)).body.data.token, qr.body.data.token);
+        assert.equal(data.get(`reservations/${id}`).qr.tokenHash, storedQr.tokenHash);
+
+        // Nobody else gets this QR code.
+        data.set("users/student2", { role: "student", status: "active" });
+        assert.equal((await request(`${bookingPath}/qr`, { token: "student2" })).status, 403);
+        assert.equal((await request(`${bookingPath}/qr`, merchant)).status, 403);
+
+        const check = token => post("/api/reservations/check-qr", merchant, { token });
+        const pickup = token => post("/api/reservations/verify-qr", merchant, { token });
+        assert.equal((await pickup("invalide")).status, 400);
+        assert.match((await check("f".repeat(64))).body.message, /Invalid or expired QR Code/);
+        assert.equal((await request("/api/reservations/check-qr", { ...student, method: "POST", body: { token: qr.body.data.token } })).status, 403);
+
+        // Preview: details for the merchant, nothing changes.
+        const preview = await check(qr.body.data.token);
+        assert.equal(preview.status, 200);
+        assert.equal(preview.body.data.offerName, "Panier QA isolé");
+        assert.equal(preview.body.data.paymentStatus, "paid");
+        assert.equal(preview.body.data.pickupStatus, "awaiting_pickup");
+        assert.equal(preview.body.data.studentId, undefined);
+        assert.equal(data.get(`reservations/${id}`).qr.usedAt, null);
+        assert.equal(data.get(`reservations/${id}`).status, "confirmed");
+
+        // Already confirmed by the payment: the merchant cannot confirm again.
+        assert.equal((await request(`${bookingPath}/status`, {
+            ...merchant, method: "PUT", body: { status: "confirmed" }
+        })).status, 400);
+
+        const completed = await pickup(qr.body.data.token);
+        assert.equal(completed.status, 200);
+        assert.equal(completed.body.data.status, "completed");
+        assert.equal(completed.body.data.paymentStatus, "paid");
+        assert.equal(completed.body.data.pickupStatus, "completed");
+        assert.equal(completed.body.data.ecoPointsEarned, 20);
+        assert.equal(earned(data.get("users/student").ecoPoints), 20);
+        assert.ok(data.get(`reservations/${id}`).qr.usedAt);
+
+        // Single use: no second pickup and no second EcoPoints.
+        const replay = await pickup(qr.body.data.token);
+        assert.equal(replay.status, 400);
+        assert.match(replay.body.message, /already been used/);
+        assert.match((await check(qr.body.data.token)).body.message, /already been used/);
+        assert.equal(earned(data.get("users/student").ecoPoints), 20);
+        assert.equal((await request(`${bookingPath}/qr`, student)).status, 400);
+        assert.equal(data.get(`offers/${offerId}`).availableQuantity, 1);
+    } finally {
+        if (previousSecret === undefined) delete process.env.QR_TOKEN_SECRET;
+        else process.env.QR_TOKEN_SECRET = previousSecret;
+    }
 
     const dashboard = await request("/api/dashboard/admin");
     assert.equal(dashboard.status, 200);

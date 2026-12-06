@@ -24,7 +24,8 @@ export function useAction() {
   const lock = useRef(false)
   const [pending, setPending] = useState(false)
   const [error, setError] = useState(null)
-  async function run(action) {
+  // Stable between renders: safe in hook dependencies (e.g. a camera scan callback).
+  const run = useCallback(async action => {
     if (lock.current) return
     lock.current = true
     setPending(true)
@@ -37,6 +38,6 @@ export function useAction() {
       lock.current = false
       setPending(false)
     }
-  }
+  }, [])
   return { run, pending, error }
 }

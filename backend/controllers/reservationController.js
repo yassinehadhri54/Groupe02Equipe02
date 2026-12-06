@@ -209,7 +209,36 @@ const verifyReservationQR = async (req, res) => {
     }
 };
 
+// Check a scanned QR Code before pickup - Merchant (changes nothing)
+const previewReservationQR = async (req, res) => {
+    try {
+        const { token } = req.body || {};
+
+        if (!token) {
+            return res.status(400).json({
+                success: false,
+                message: "QR Code token is required."
+            });
+        }
+
+        const result = await reservationService.previewReservationQR(
+            req.user.uid,
+            token
+        );
+
+        return res.status(200).json({
+            success: true,
+            message: "QR Code is valid.",
+            data: result
+        });
+    } catch (error) {
+        console.error("Check QR error:", error.message);
+        return sendError(res, error, "Failed to check QR Code.");
+    }
+};
+
 module.exports = {
+    previewReservationQR,
     createReservation,
     getMyReservations,
     getMerchantReservations,

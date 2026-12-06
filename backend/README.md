@@ -20,15 +20,16 @@ Ce backend est **l'API unique** utilisée par l'application **Web (React.js)** e
 | Firebase Authentication | Comptes et jetons d'identité (ID tokens) |
 | Firebase Firestore | Base de données (SDK Admin) |
 | Firebase Cloud Messaging | Notifications push |
-| Konnect (mode test) | Paiement électronique, avec un mode `mock` pour le développement |
+| DHMAD Charges API (Sandbox uniquement) | Paiement électronique; mode `mock` pour le développement local |
 | `qrcode` | Génération des QR codes |
-| `axios` | Appels à Konnect et à Firebase Auth REST |
+| `axios` | Appels à DHMAD et à Firebase Auth REST |
+| Nodemailer | Envoi SMTP facultatif des reçus de paiement |
 
 ## 2. Structure
 
 ```
 backend/
-├── config/          firebase.js (SDK Admin), konnect.js (mode de paiement)
+├── config/          firebase.js (SDK Admin), dhmad.js (Sandbox); konnect.js conservé, non utilisé
 ├── middlewares/     authMiddleware.js (vérifie le token Firebase), roleMiddleware.js (rôles)
 ├── routes/          une route par module (auth, users, shops, offers, reservations, payments, dashboard, notifications)
 ├── controllers/     validation des requêtes et codes HTTP
@@ -52,7 +53,8 @@ Ensuite, remplissez `.env` :
 
 1. **Clé du compte de service Firebase.** Dans la console Firebase : *Paramètres du projet → Comptes de service → Générer une nouvelle clé privée*. Placez le fichier JSON **en dehors du projet** et indiquez son chemin absolu dans `GOOGLE_APPLICATION_CREDENTIALS`.
 2. **`FIREBASE_WEB_API_KEY`** : *Paramètres du projet → Général → Clé API Web*.
-3. **`PAYMENT_MODE=mock`** pour développer. Pour Konnect, mettez `sandbox` et ajoutez `KONNECT_API_KEY` et `KONNECT_WALLET_ID`, à récupérer sur dashboard.sandbox.konnect.network.
+3. **`PAYMENT_MODE=mock`** pour développer sans appel externe. Pour DHMAD, mettez `sandbox`, renseignez `DHMAD_API_KEY`, `DHMAD_WEBHOOK_SECRET` et `DHMAD_REDIRECT_URL`. Utilisez uniquement une clé Sandbox et inscrivez l'URL de retour autorisée dans le portail développeur DHMAD. L'API est fixée à `https://sandbox.dhmad.tn/api/v1`.
+4. Pour activer les reçus CampusSave, configurez `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASSWORD` et `SMTP_FROM`. Ces paramètres sont facultatifs : leur absence ou un échec d'envoi ne bloque pas la confirmation du paiement.
 
 > ⚠️ Ne commitez jamais `.env` ni le fichier JSON du compte de service : ils sont exclus par `.gitignore`.
 
@@ -157,13 +159,13 @@ Les autres règles liées aux horaires :
 ### Paiements — `/api/payments`
 | Méthode | Route | Accès | Body |
 |---|---|---|---|
-| POST | `/initiate` | étudiant | `reservationId` (en sandbox, renvoie `payUrl`, la page de paiement Konnect) |
-| POST | `/:id/verify` | étudiant | — (sandbox : interroge Konnect pour obtenir le vrai statut) |
+| POST | `/initiate` | étudiant | `reservationId` (en Sandbox, renvoie `payUrl`, le checkout DHMAD) |
+| POST | `/:id/verify` | étudiant | — (Sandbox : relit la charge chez DHMAD) |
 | POST | `/:id/confirm-mock` | étudiant | — (mode `mock` uniquement) |
-| POST | `/:id/cancel` | étudiant | — (mock : immédiat ; sandbox : seulement après l'expiration du lien) |
+| POST | `/:id/cancel` | étudiant | — (mock : immédiat ; Sandbox : après expiration du checkout non payé) |
 | GET | `/my-payments` | étudiant | — |
 | GET | `/:id` | étudiant propriétaire | — |
-| GET | `/webhook?payment_ref=…` | public (appelé par Konnect) | — (le statut est toujours revérifié auprès de Konnect) |
+| POST | `/webhook` | public (appelé par DHMAD) | événement signé; charge relue auprès de DHMAD avant confirmation |
 
 ### Tableaux de bord — `/api/dashboard`
 | Méthode | Route | Accès | Contenu |
@@ -190,6 +192,10 @@ Offre disponible
   → Étudiant initie le paiement ..... paymentStatus: pending
       → paiement abandonné/expiré ... paymentStatus: unpaid/failed → peut repayer ou annuler
   → Paiement confirmé ............... paymentStatus: paid
+      → remboursement partiel ....... réservation payée, stock et QR conservés
+      → remboursement total DHMAD .... réservation non terminée annulée,
+          paymentStatus: refunded, stock restitué
+          (si déjà completed : état historique et stock inchangés)
   → Commerçant confirme ............. status: confirmed
   → Étudiant affiche son QR code
   → Commerçant scanne le QR ......... status: completed  (QR à usage unique)
@@ -201,7 +207,12 @@ Autres issues : l'étudiant annule ou le commerçant refuse (seulement si la ré
 ## 8. Paiement
 
 - **`PAYMENT_MODE=mock`** : aucun appel externe. `confirm-mock` simule un paiement réussi. Réservé au développement et aux démonstrations.
-- **`PAYMENT_MODE=sandbox`** : mode test de Konnect. `initiate` crée le paiement chez Konnect et renvoie `payUrl`. La réservation n'est marquée `paid` que lorsque **Konnect lui-même** répond `completed`, avec le bon montant (en millimes) et la devise TND. Ce contrôle passe par `/verify` ou par le webhook.
+- **`PAYMENT_MODE=sandbox`** : appelle exclusivement DHMAD Sandbox (`https://sandbox.dhmad.tn/api/v1`). `initiate` crée une charge via `POST /charges` et renvoie `payUrl`. Les demandes envoient le montant en TND; Firestore conserve aussi son équivalent en millimes. La réservation n'est marquée `paid` que lorsque la relecture DHMAD via `GET /charges/:id` confirme `completed`, le montant exact et `TND`. Le navigateur et le contenu du webhook ne sont pas des preuves de paiement.
+- Le webhook `POST /api/payments/webhook` vérifie la signature HMAC-SHA256, l'horodatage (fenêtre maximale de cinq minutes) et l'ID d'événement. Les livraisons répétées n'appliquent pas une seconde confirmation.
+- Le webhook suit aussi `charge.refunded` et `charge.refund.updated`. Chaque remboursement est enregistré avec son identifiant DHMAD, son montant, sa référence et son statut dans `payments/{paymentId}/refunds/{refundId}`; les totaux sont conservés sur le paiement. Les événements et remboursements sont dédupliqués.
+- Un remboursement partiel conserve le paiement et la réservation récupérables, ainsi que le stock et le QR. Quand DHMAD confirme que le montant total est remboursé (`refundStatus: full` et montant remboursé égal au paiement), une réservation non terminée passe à `cancelled`/`refunded` et le stock est restitué dans la même transaction, même si le versement au payeur est encore en attente. Un remboursement simplement créé, sans confirmation du montant total, ne déclenche pas cette annulation. Une réservation `completed` garde son état historique et son stock n'est pas restitué.
+- La confirmation initiale atomique du paiement ne modifie que `paymentStatus`; le commerçant confirme toujours séparément la réservation. Après cette première confirmation seulement, CampusSave déclenche les notifications FCM existantes et tente d'envoyer un reçu à l'adresse email du profil étudiant.
+- Le reçu SMTP est facultatif. En cas de configuration absente ou d'erreur SMTP, l'erreur est journalisée; le paiement confirmé n'est pas annulé. L'email `receiptEmail` saisi par le payeur sur DHMAD n'est pas utilisé comme identité de l'étudiant.
 - Le montant est toujours calculé par le serveur. Un statut de paiement envoyé par le client n'est jamais pris en compte.
 
 ## 9. Sécurité
@@ -209,6 +220,7 @@ Autres issues : l'étudiant annule ou le commerçant refuse (seulement si la ré
 - Le token Firebase est vérifié sur chaque route protégée, y compris la révocation après un logout.
 - Les rôles sont lus dans Firestore, et la propriété des ressources est vérifiée (boutique, offre, réservation, paiement, notification).
 - Les prix, montants et stocks sont gérés côté serveur. Les opérations critiques passent par des **transactions Firestore** : réservation, annulation, paiement, QR, approbation de boutique.
+- DHMAD Sandbox est la seule cible fournisseur configurée; le backend n'accepte pas de clé Live. Les clés API, le secret webhook et les identifiants SMTP restent dans l'environnement et ne sont jamais renvoyés par l'API.
 - Le QR code contient un token aléatoire de 32 octets. Seul son hash SHA-256 est stocké, et il est à usage unique.
 - Les secrets restent hors du dépôt (`.env`, clé du compte de service). Les tokens FCM ne sont jamais renvoyés par l'API.
 
@@ -216,5 +228,6 @@ Autres issues : l'étudiant annule ou le commerçant refuse (seulement si la ré
 
 - Les offres créées par un autre client utilisent d'autres noms de champs (`title`, `discountedPrice`, `imageUrl`, `merchantId`, statut `active`). Le backend accepte les deux formats (voir `utils/offerFields.js`), mais l'équipe devrait n'en garder qu'un.
 - Le fichier `firestore.rules` autorise encore tous les accès clients jusqu'au 16/12/2026. Si React et Flutter passent uniquement par cette API, il faut le verrouiller.
-- Le webhook Konnect a besoin d'une URL publique. En local, utilisez `/verify`.
+- Le webhook DHMAD doit être configuré dans le portail développeur et être joignable par DHMAD. En local, utilisez `/verify`.
+- Le fichier `config/konnect.js` est conservé mais n'est plus utilisé par le flux de paiement.
 - La photo d'une offre est une URL : il n'y a pas d'upload de fichier.

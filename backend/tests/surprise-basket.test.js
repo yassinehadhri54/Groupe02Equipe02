@@ -214,6 +214,51 @@ const future = (h) => new Date(Date.now() + h * 3600000).toISOString().slice(0, 
     assert.strictEqual(coll("users").stu.ecoPoints, 20);
     ok("basket goes through reservation, confirmation, QR pickup; 2 baskets = 20 EcoPoints");
 
+    const completedBeforeRefund = coll("reservations")[r.reservationId];
+    const stockBeforeRefund = coll("offers")[basket.offerId].availableQuantity;
+    const completedTimestamp = completedBeforeRefund.completedAt.toMillis();
+    const updatedTimestamp = completedBeforeRefund.updatedAt.toMillis();
+    const qrUsedTimestamp = completedBeforeRefund.qr.usedAt.toMillis();
+    const completedRef = db.collection("reservations").doc(r.reservationId);
+    const refundCancellation = await db.runTransaction(async (transaction) => {
+        const snapshot = await transaction.get(completedRef);
+        return reservations.cancelRefundedReservation(
+            transaction,
+            completedRef,
+            snapshot
+        );
+    });
+    assert.strictEqual(refundCancellation, false);
+    assert.strictEqual(
+        coll("reservations")[r.reservationId].status,
+        "completed"
+    );
+    assert.strictEqual(
+        coll("reservations")[r.reservationId].paymentStatus,
+        "paid"
+    );
+    assert.strictEqual(
+        coll("reservations")[r.reservationId].completedAt.toMillis(),
+        completedTimestamp
+    );
+    assert.strictEqual(
+        coll("reservations")[r.reservationId].updatedAt.toMillis(),
+        updatedTimestamp
+    );
+    assert.strictEqual(
+        coll("reservations")[r.reservationId].qr.usedAt.toMillis(),
+        qrUsedTimestamp
+    );
+    assert.strictEqual(
+        coll("reservations")[r.reservationId].qr.tokenHash,
+        completedBeforeRefund.qr.tokenHash
+    );
+    assert.strictEqual(
+        coll("offers")[basket.offerId].availableQuantity,
+        stockBeforeRefund
+    );
+    ok("completed basket remains historical and stock is unchanged after full refund");
+
     const rs = await reservations.createReservation("stu", standard.offerId, 1);
     assert.strictEqual(rs.offerType, "standard");
     ok("a standard offer's reservation is marked standard");

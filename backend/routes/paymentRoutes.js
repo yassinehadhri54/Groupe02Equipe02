@@ -5,9 +5,9 @@ const router = express.Router();
 const { verifyToken } = require("../middlewares/authMiddleware");
 const paymentController = require("../controllers/paymentController");
 
-// Public Konnect notification (GET ?payment_ref=...).
-// Must stay above router.use(verifyToken): Konnect sends no Firebase token.
-router.get("/webhook", paymentController.konnectWebhook);
+// Public DHMAD notification. Signature verification protects this route.
+// Keep it above router.use(verifyToken): DHMAD sends no Firebase token.
+router.post("/webhook", paymentController.dhmadWebhook);
 
 // Protect every other payment endpoint
 router.use(verifyToken);
@@ -22,7 +22,7 @@ router.post("/initiate", paymentController.initiatePayment);
 router.post("/:id/verify", paymentController.verifyPayment);
 
 // Student cancels a pending payment (mock: immediately;
-// sandbox: only after the Konnect link expired unpaid)
+// sandbox: only after the DHMAD checkout expired unpaid)
 router.post("/:id/cancel", paymentController.cancelPayment);
 
 // Test-only Mock confirmation

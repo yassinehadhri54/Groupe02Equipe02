@@ -1,6 +1,6 @@
 
 const paymentService = require("../services/paymentService");
-const konnectConfig = require("../config/konnect");
+const dhmadConfig = require("../config/dhmad");
 
 const getUserId = (req) => req.user?.uid || req.user?.userId || null;
 
@@ -17,12 +17,13 @@ const getPaymentConfig = (req, res) => {
     return res.status(200).json({
         success: true,
         data: {
-            mode: konnectConfig.mode
+            mode: dhmadConfig.mode
         }
     });
 };
 
 const getErrorStatus = (error) => {
+    if (Number.isInteger(error.status)) return error.status;
     const message = error.message || "";
 
     if (message.includes("not found")) return 404;
@@ -37,6 +38,7 @@ const getErrorStatus = (error) => {
         message.includes("not pending") ||
         message.includes("not available") ||
         message.includes("must be") ||
+        message.includes("does not match") ||
         message.includes("status is invalid")
     ) return 409;
     if (
@@ -60,7 +62,7 @@ const initiatePayment = async (req, res) => {
         }
 
         const studentId = getUserId(req);
-        const { reservationId } = req.body || {};
+        const { reservationId, returnUrl } = req.body || {};
 
         if (!reservationId) {
             return res.status(400).json({
@@ -69,9 +71,11 @@ const initiatePayment = async (req, res) => {
             });
         }
 
+        // returnUrl: optional, checked by the service against allowed sites.
         const payment = await paymentService.createPayment(
             studentId,
-            reservationId
+            reservationId,
+            { returnUrl }
         );
 
         return res.status(payment.reused ? 200 : 201).json({
@@ -104,7 +108,7 @@ const verifyPayment = async (req, res) => {
         const studentId = getUserId(req);
         const paymentId = req.params.id;
 
-        const result = await paymentService.verifyKonnectPayment(
+        const result = await paymentService.verifyDhmadPayment(
             studentId,
             paymentId
         );
@@ -124,32 +128,23 @@ const verifyPayment = async (req, res) => {
     }
 };
 
-// GET /api/payments/webhook?payment_ref=...
-// Public: called by Konnect. The status is re-fetched from Konnect,
-// so the request itself is never trusted.
-const konnectWebhook = async (req, res) => {
+// POST /api/payments/webhook
+// Public: verify DHMAD's signature, then re-fetch the charge before updating it.
+const dhmadWebhook = async (req, res) => {
     try {
-        const paymentRef = req.query.payment_ref;
+        const result = await paymentService.handleDhmadWebhook({
+            headers: req.headers,
+            payload: req.body,
+            rawBody: req.rawBody
+        });
 
-        if (!paymentRef || typeof paymentRef !== "string") {
-            return res.status(400).json({
-                success: false,
-                message: "payment_ref is required."
-            });
-        }
-
-        const result = await paymentService.handleKonnectWebhook(paymentRef);
-
-        // Only the status is returned: this endpoint is public.
         return res.status(200).json({
             success: true,
-            status: result.status
+            status: result.status,
+            message: result.message
         });
     } catch (error) {
-        console.error(
-            "Konnect webhook error:",
-            error.response?.data || error.message
-        );
+        console.error("DHMAD webhook error:", error.message);
 
         return res.status(getErrorStatus(error)).json({
             success: false,
@@ -287,7 +282,7 @@ module.exports = {
     getPaymentConfig,
     initiatePayment,
     verifyPayment,
-    konnectWebhook,
+    dhmadWebhook,
     cancelPayment,
     confirmMockPayment,
     getPayment,

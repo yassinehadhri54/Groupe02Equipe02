@@ -28,3 +28,7 @@ export function offerState(offer) {
   if (offer.isSoldOut || offer.status === 'sold_out' || (offer.availableQuantity != null && offer.availableQuantity <= 0)) return 'sold_out'
   return offer.status === 'active' ? 'available' : offer.status
 }
+
+// Shared form rules (same as the backend authController).
+export const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+export const minPassword = 8

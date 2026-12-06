@@ -58,7 +58,7 @@ export function ReservationSummary({ reservation: item }) {
     <h3>{item.offerName ?? item.offer?.name ?? 'Réservation'}</h3>
     <p>{item.quantity} portion(s) · {money(item.totalPrice)}</p>
     <p>{label(item.status)} · Paiement : {label(item.paymentStatus)}</p>
-    <p>Retrait : {date(item.pickupStart)} – {date(item.pickupEnd)}</p>
+    {(item.pickupStart || item.pickupEnd) && <p>Retrait : {date(item.pickupStart)} – {date(item.pickupEnd)}</p>}
     {item.shopName && <p>{item.shopName}</p>}
     <small>Référence : {keyOf(item)}</small>
   </>

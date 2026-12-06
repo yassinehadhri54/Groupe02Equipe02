@@ -27,7 +27,13 @@ const app = express();
 app.use(cors());
 app.use(serverTiming);
 app.use("/api/admin/offers", adminOfferRoutes);
-app.use(express.json());
+app.use(express.json({
+    verify(req, res, buffer) {
+        if (req.originalUrl.startsWith("/api/payments/webhook")) {
+            req.rawBody = Buffer.from(buffer);
+        }
+    }
+}));
 
 // ================================
 // WELCOME ROUTE
@@ -124,7 +130,18 @@ app.use((error, req, res, next) => {
 
 const PORT = process.env.PORT || 5000;
 
-app.listen(PORT, () => {
+// Express 5 passes listen errors (e.g. port already in use) to this callback.
+app.listen(PORT, (error) => {
+    if (error) {
+        if (error.code === "EADDRINUSE") {
+            console.error(`ERREUR : le port ${PORT} est deja utilise par un autre processus.`);
+            console.error("Un autre backend tourne probablement deja. Arretez-le avant de relancer.");
+        } else {
+            console.error("ERREUR : impossible de demarrer le serveur :", error.message);
+        }
+        process.exit(1);
+    }
+
     console.log("----------------------------------");
     console.log("       CAMPUSSAVE BACKEND");
     console.log("----------------------------------");
