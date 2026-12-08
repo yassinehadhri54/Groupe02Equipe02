@@ -4,6 +4,7 @@ import '../../../core/theme/app_theme.dart';
 import '../../../core/network/auth_repository.dart';
 import '../session_destination.dart';
 import '../widgets/auth_screen_layout.dart';
+import 'password_screen.dart';
 import 'register_screen.dart';
 
 class LoginScreen extends StatefulWidget {
@@ -54,11 +55,6 @@ class _LoginScreenState extends State<LoginScreen> {
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
-  }
-
-  void _showComingSoon(String message) {
-    ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text(message)));
   }
 
   void _register() {
@@ -222,9 +218,16 @@ class _LoginScreenState extends State<LoginScreen> {
             Align(
               alignment: Alignment.centerRight,
               child: TextButton(
-                onPressed: () => _showComingSoon(
-                  'Récupération du mot de passe bientôt disponible.',
-                ),
+                onPressed: _isLoading
+                    ? null
+                    : () => Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => PasswordScreen.forgot(
+                            repository: _authRepository,
+                            email: _emailController.text.trim(),
+                          ),
+                        ),
+                      ),
                 child: Text(
                   'Mot de passe oublié ?',
                   style: TextStyle(
@@ -294,8 +297,11 @@ class _LoginScreenState extends State<LoginScreen> {
             SizedBox(
               height: 55,
               child: OutlinedButton(
-                onPressed: () =>
-                    _showComingSoon('Connexion Google bientôt disponible.'),
+                onPressed: () => ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(
+                    content: Text('Connexion Google bientôt disponible.'),
+                  ),
+                ),
                 style: OutlinedButton.styleFrom(
                   foregroundColor: context.colors.onSurface,
                   backgroundColor: context.adaptiveColor(

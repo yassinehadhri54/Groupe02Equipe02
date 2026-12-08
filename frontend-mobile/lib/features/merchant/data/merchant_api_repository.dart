@@ -147,29 +147,45 @@ class MerchantApiRepository {
     );
   }
 
+  Future<Map<String, dynamic>> previewPickup(String token) async {
+    final result = await _pickup(token, 'check-qr');
+    if (result['reservationId'] is! String ||
+        result['paymentStatus'] != 'paid' ||
+        result['pickupStatus'] != 'awaiting_pickup') {
+      throw const AuthException(
+        'Ce code ne correspond pas à un retrait disponible.',
+      );
+    }
+    return result;
+  }
+
   Future<String> verifyPickup(String token) async {
+    final result = await _pickup(token, 'verify-qr');
+    final id = result['reservationId'];
+    if (id is! String ||
+        id.trim().isEmpty ||
+        result['status'] != 'completed' ||
+        result['paymentStatus'] != 'paid') {
+      throw const AuthException('Réponse invalide du serveur.');
+    }
+    return id;
+  }
+
+  Future<Map<String, dynamic>> _pickup(String token, String operation) async {
     try {
       final response = await authRepository.postAuthenticated(
-        '/api/reservations/verify-qr',
+        '/api/reservations/$operation',
         {'token': token},
       );
-      return _read<String>(response, (data) {
-        final result = _object(data);
-        final id = result['reservationId'];
-        if (id is! String ||
-            id.trim().isEmpty ||
-            result['status'] != 'completed' ||
-            result['paymentStatus'] != 'paid') {
-          throw const FormatException();
-        }
-        return id;
-      });
+      return _read<Map<String, dynamic>>(response, _object);
     } on AuthException catch (error) {
       final message = switch (error.statusCode) {
         400 || 409 => switch (error.message) {
           'Invalid QR Code.' => 'Ce code QR est invalide.',
           'Invalid or expired QR Code.' => 'Ce code QR est invalide ou expiré.',
           'QR Code has already been used.' => 'Ce code QR a déjà été utilisé.',
+          'Reservation has already been picked up.' =>
+            'Cette réservation a déjà été retirée.',
           'Reservation is not paid.' => 'La réservation doit être payée.',
           'Only confirmed reservations can be completed.' =>
             'La réservation doit être confirmée avant le retrait.',

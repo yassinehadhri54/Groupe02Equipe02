@@ -382,6 +382,80 @@ class AuthRepository {
     });
   }
 
+  Future<void> forgotPassword(String email) async {
+    try {
+      await _post<void>(
+        '/api/auth/forgot-password',
+        {'email': email.trim()},
+        (data) {
+          if (data['success'] != true) {
+            throw const FormatException(
+              'Réponse de réinitialisation invalide.',
+            );
+          }
+        },
+        timeout: const Duration(seconds: 22),
+        timeoutMessage: 'Le serveur n’a pas répondu à temps. Vérifie tes e-mails avant de réessayer.',
+      );
+    } on AuthException catch (error) {
+      final status = error.statusCode;
+      if (status == null || status == 429) rethrow;
+      throw AuthException(
+        switch (status) {
+          400 => 'Saisis une adresse e-mail valide.',
+          503 => 'Le service de réinitialisation est momentanément indisponible. Réessaie plus tard.',
+          >= 500 => 'Le serveur rencontre un problème. Réessaie plus tard.',
+          >= 200 && < 300 => error.message,
+          _ =>
+            'Impossible de demander la réinitialisation. Réessaie plus tard.',
+        },
+        statusCode: status,
+        retryable: status >= 500,
+      );
+    }
+  }
+
+  Future<void> changePassword(
+    String currentPassword,
+    String newPassword,
+  ) async {
+    final session = await loadSession();
+    if (session == null) {
+      throw const AuthException(
+        'Reconnecte-toi pour modifier ton mot de passe.',
+      );
+    }
+    final response = await postAuthenticated('/api/auth/change-password', {
+      'currentPassword': currentPassword,
+      'newPassword': newPassword,
+    });
+    try {
+      final body = jsonDecode(utf8.decode(response.bodyBytes));
+      final tokens = body is Map && body['success'] == true
+          ? body['tokens']
+          : null;
+      final idToken = tokens is Map ? tokens['idToken'] : null;
+      final refreshToken = tokens is Map ? tokens['refreshToken'] : null;
+      if (idToken is! String ||
+          idToken.isEmpty ||
+          refreshToken is! String ||
+          refreshToken.isEmpty) {
+        throw const FormatException();
+      }
+      await saveSession(
+        AuthSession(
+          user: session.user,
+          idToken: idToken,
+          refreshToken: refreshToken,
+        ),
+      );
+    } on FormatException {
+      throw const AuthException(
+        'Le serveur n’a pas renvoyé une session valide. Reconnecte-toi.',
+      );
+    }
+  }
+
   Future<AuthUser> register({
     required String fullName,
     required String email,
@@ -406,6 +480,8 @@ class AuthRepository {
     Map<String, dynamic> body,
     T Function(Map<String, dynamic>) decode, {
     bool diagnoseRegistration = false,
+    Duration timeout = const Duration(seconds: 15),
+    String? timeoutMessage,
   }) async {
     final uri = Uri.tryParse('$_baseUrl$path');
     if (uri == null ||
@@ -437,7 +513,7 @@ class AuthRepository {
             headers: {'Content-Type': 'application/json'},
             body: jsonEncode(body),
           )
-          .timeout(const Duration(seconds: 15));
+          .timeout(timeout);
 
       statusCode = response.statusCode;
       if (response.statusCode >= 200 && response.statusCode < 300) {
@@ -466,9 +542,10 @@ class AuthRepository {
         exceptionType: error.runtimeType.toString(),
       );
       throw AuthException(
-        diagnoseRegistration
-            ? 'Le serveur n’a pas répondu à temps. Vérifie si ton compte existe avant de réessayer.'
-            : 'Le serveur n’a pas répondu à temps. Réessaie dans un instant.',
+        timeoutMessage ??
+            (diagnoseRegistration
+                ? 'Le serveur n’a pas répondu à temps. Vérifie si ton compte existe avant de réessayer.'
+                : 'Le serveur n’a pas répondu à temps. Réessaie dans un instant.'),
       );
     } catch (error) {
       if (error is FormatException ||
@@ -495,6 +572,9 @@ class AuthRepository {
   }
 
   String _errorMessage(int statusCode, String? message) {
+    if (statusCode == 429) {
+      return 'Trop de tentatives. Réessaie dans quelques minutes.';
+    }
     if (statusCode == 401) return 'Adresse e-mail ou mot de passe incorrect.';
     if (statusCode == 403) {
       return 'Ce compte est désactivé ou son accès est refusé.';

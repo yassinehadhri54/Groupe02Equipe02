@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../core/network/auth_repository.dart';
 import '../../../core/theme/app_theme.dart';
+import '../../notifications/widgets/notification_button.dart';
 import '../../../core/theme/theme_toggle_button.dart';
 import '../../impact/screens/impact_dashboard_screen.dart';
 import '../../radar/screens/campus_radar_screen.dart';
@@ -245,32 +246,9 @@ class _HomeScreenState extends State<HomeScreen> {
                             ),
                           ),
                         ),
-                        Stack(
-                          children: [
-                            IconButton(
-                              tooltip: 'Notifications',
-                              onPressed: () => _showMessage(
-                                'Notifications bientôt disponibles.',
-                              ),
-                              icon: const Icon(
-                                Icons.notifications_none_rounded,
-                                color: Colors.white,
-                                size: 29,
-                              ),
-                            ),
-                            Positioned(
-                              right: 10,
-                              top: 8,
-                              child: Container(
-                                width: 9,
-                                height: 9,
-                                decoration: const BoxDecoration(
-                                  color: gold,
-                                  shape: BoxShape.circle,
-                                ),
-                              ),
-                            ),
-                          ],
+                        NotificationButton(
+                          authRepository: _repository.authRepository,
+                          color: Colors.white,
                         ),
                         const ThemeToggleButton(color: Colors.white),
                       ],

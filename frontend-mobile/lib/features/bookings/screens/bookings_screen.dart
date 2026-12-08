@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../core/network/auth_repository.dart';
 import '../../../core/theme/app_theme.dart';
+import '../../notifications/widgets/notification_button.dart';
 import '../data/reservation_repository.dart';
 import '../models/booking.dart';
 import 'booking_detail_screen.dart';
@@ -145,28 +146,9 @@ class _BookingsScreenState extends State<BookingsScreen> {
                 ),
               ),
               const Spacer(),
-              Stack(
-                children: [
-                  IconButton(
-                    onPressed: () {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text('Notifications bientôt disponibles'),
-                        ),
-                      );
-                    },
-                    icon: const Icon(
-                      Icons.notifications_none_rounded,
-                      color: Colors.white,
-                      size: 28,
-                    ),
-                  ),
-                  const Positioned(
-                    right: 10,
-                    top: 7,
-                    child: CircleAvatar(radius: 4, backgroundColor: gold),
-                  ),
-                ],
+              NotificationButton(
+                authRepository: _repository.authRepository,
+                color: Colors.white,
               ),
             ],
           ),

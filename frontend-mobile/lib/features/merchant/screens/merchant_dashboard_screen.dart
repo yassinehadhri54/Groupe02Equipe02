@@ -4,6 +4,8 @@ import '../../../core/network/auth_repository.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/theme/theme_toggle_button.dart';
 import '../../auth/screens/login_screen.dart';
+import '../../notifications/widgets/notification_button.dart';
+import '../../profile/screens/account_profile_screen.dart';
 import '../../impact/screens/impact_dashboard_screen.dart';
 import '../data/demo_merchant_repository.dart';
 import '../data/merchant_api_repository.dart';
@@ -265,31 +267,39 @@ class _MerchantDashboardScreenState extends State<MerchantDashboardScreen> {
                   ),
                 ),
               ),
-              if (widget.repository == null)
+              if (widget.repository == null) ...[
+                NotificationButton(
+                  authRepository: _api.authRepository,
+                  color: Colors.white,
+                  canOpen: (item) => item.reservationId != null,
+                  destination: (context, item) => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => MerchantReservationsScreen(
+                        repository: _api,
+                        initialReservationId: item.reservationId,
+                      ),
+                    ),
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Gérer mon compte',
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => AccountProfileScreen(
+                        authRepository: _api.authRepository,
+                      ),
+                    ),
+                  ),
+                  color: Colors.white,
+                  icon: const Icon(Icons.manage_accounts_outlined),
+                ),
                 IconButton(
                   tooltip: 'Se déconnecter',
                   onPressed: _logout,
                   color: Colors.white,
                   icon: const Icon(Icons.logout_rounded),
-                )
-              else
-                IconButton(
-                  key: const ValueKey('merchant-notifications'),
-                  tooltip: 'Notifications',
-                  onPressed: () => ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text(
-                        'Aucune nouvelle notification pour le moment.',
-                      ),
-                      behavior: SnackBarBehavior.floating,
-                    ),
-                  ),
-                  style: IconButton.styleFrom(
-                    backgroundColor: Colors.white.withValues(alpha: 0.12),
-                    foregroundColor: Colors.white,
-                  ),
-                  icon: const Icon(Icons.notifications_none_rounded),
                 ),
+              ],
               const ThemeToggleButton(color: Colors.white),
             ],
           ),

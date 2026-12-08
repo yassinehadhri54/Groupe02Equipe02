@@ -91,6 +91,7 @@ class Booking {
       'pending' || 'processing' => 'En cours',
       'paid' => 'Payé',
       'failed' => 'Échoué',
+      'refunded' => 'Remboursé',
       _ => value,
     };
   }
@@ -102,6 +103,12 @@ class Booking {
   bool get canPay =>
       parsedStatus == ReservationStatus.pending &&
       const {'unpaid', 'failed', 'pending'}.contains(paymentStatus);
+
+  bool get canStartSandboxPayment => canCancel;
+
+  bool get hasPaymentInProgress =>
+      parsedStatus == ReservationStatus.pending &&
+      const {'pending', 'processing'}.contains(paymentStatus);
 
   bool get canRequestQr =>
       paymentStatus == 'paid' &&

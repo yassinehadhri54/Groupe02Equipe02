@@ -4,6 +4,8 @@ import '../../../core/network/auth_repository.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/theme/theme_toggle_button.dart';
 import '../../auth/screens/login_screen.dart';
+import '../../notifications/widgets/notification_button.dart';
+import '../../profile/screens/account_profile_screen.dart';
 import '../../impact/screens/impact_dashboard_screen.dart';
 import '../data/admin_api_repository.dart';
 import '../models/admin_data.dart';
@@ -106,10 +108,25 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
         'Rôle': adminRoleLabel(widget.administrator.role),
         'Statut': adminStatusLabel(widget.administrator.status),
       },
-      actions: OutlinedButton.icon(
-        onPressed: _signingOut ? null : _signOut,
-        icon: const Icon(Icons.logout),
-        label: const Text('Se déconnecter'),
+      actions: Wrap(
+        spacing: 8,
+        children: [
+          OutlinedButton.icon(
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) =>
+                    AccountProfileScreen(authRepository: widget.authRepository),
+              ),
+            ),
+            icon: const Icon(Icons.manage_accounts_outlined),
+            label: const Text('Gérer mon compte'),
+          ),
+          OutlinedButton.icon(
+            onPressed: _signingOut ? null : _signOut,
+            icon: const Icon(Icons.logout),
+            label: const Text('Se déconnecter'),
+          ),
+        ],
       ),
     ),
   };
@@ -118,7 +135,18 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(
       title: const Text('Administration CampusSave'),
-      actions: const [ThemeToggleButton(), SizedBox(width: 8)],
+      actions: [
+        NotificationButton(
+          authRepository: widget.authRepository,
+          canOpen: (item) => item.type == 'new_user',
+          destination: (context, item) async {
+            if (mounted) setState(() => _tab = 2);
+            Navigator.of(context).pop();
+          },
+        ),
+        const ThemeToggleButton(),
+        const SizedBox(width: 8),
+      ],
     ),
     body: SafeArea(
       bottom: false,

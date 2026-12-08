@@ -3,6 +3,10 @@ import 'package:material_ui/material_ui.dart';
 import '../../../core/network/auth_repository.dart';
 import '../../auth/screens/login_screen.dart';
 import '../data/profile_repository.dart';
+import '../../auth/screens/password_screen.dart';
+import '../../notifications/screens/notifications_screen.dart';
+import '../../notifications/data/notification_repository.dart';
+import '../../notifications/widgets/notification_button.dart';
 import '../models/profile_data.dart';
 import 'edit_profile_screen.dart';
 import '../../../core/theme/app_theme.dart';
@@ -208,30 +212,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 ),
               ),
               const Spacer(),
-              Stack(
-                children: [
-                  IconButton(
-                    onPressed: () =>
-                        _showMessage('Notifications bientôt disponibles'),
-                    icon: const Icon(
-                      Icons.notifications_none_rounded,
-                      color: Colors.white,
-                      size: 29,
-                    ),
-                  ),
-                  Positioned(
-                    right: 10,
-                    top: 8,
-                    child: Container(
-                      width: 9,
-                      height: 9,
-                      decoration: const BoxDecoration(
-                        color: gold,
-                        shape: BoxShape.circle,
-                      ),
-                    ),
-                  ),
-                ],
+              NotificationButton(
+                authRepository: _authRepository,
+                color: Colors.white,
               ),
             ],
           ),
@@ -560,17 +543,28 @@ class _ProfileScreenState extends State<ProfileScreen> {
             ),
             _accountTile(
               icon: Icons.settings_outlined,
-              title: 'Paramètres',
+              title: 'Changer le\nmot de passe',
               iconColor: const Color(0xFF7432AD),
               iconBackground: const Color(0xFFF0E1F8),
-              onTap: () => _showMessage('Paramètres bientôt disponibles'),
+              onTap: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) =>
+                      PasswordScreen.change(repository: _authRepository),
+                ),
+              ),
             ),
             _accountTile(
               icon: Icons.notifications_none_rounded,
               title: 'Notifications',
               iconColor: const Color(0xFFEA8B00),
               iconBackground: const Color(0xFFFFEAC4),
-              onTap: () => _showMessage('Notifications bientôt disponibles'),
+              onTap: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => NotificationsScreen(
+                    repository: NotificationRepository(_authRepository),
+                  ),
+                ),
+              ),
             ),
             _accountTile(
               icon: Icons.help_outline_rounded,

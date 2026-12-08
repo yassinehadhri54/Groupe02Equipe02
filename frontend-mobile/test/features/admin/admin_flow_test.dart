@@ -196,6 +196,7 @@ void main() {
       if (request.url.path == '/api/auth/me') {
         return _json({'success': true, 'user': _account()});
       }
+      if (request.url.path == '/api/notifications') return _data([]);
       return _data(_dashboard);
     }, _Tokens());
     await auth.saveSession(
@@ -214,7 +215,11 @@ void main() {
     await tester.pumpWidget(CampusSaveApp(authRepository: auth));
     await tester.pumpAndSettle();
     expect(find.byType(AdminDashboardScreen), findsOneWidget);
-    expect(calls, ['/api/auth/me', '/api/dashboard/admin']);
+    expect(calls, [
+      '/api/auth/me',
+      '/api/dashboard/admin',
+      '/api/notifications',
+    ]);
   });
 
   for (final (role, status) in [
@@ -304,6 +309,7 @@ void main() {
     final requests = <String>[];
     await _showDashboard(tester, (request) async {
       requests.add(request.url.path);
+      if (request.url.path == '/api/notifications') return _data([]);
       return request.url.path == '/api/users'
           ? _json({
               'success': true,
@@ -328,7 +334,11 @@ void main() {
       find.text('Aucun utilisateur pour cette recherche.'),
       findsOneWidget,
     );
-    expect(requests, ['/api/dashboard/admin', '/api/users']);
+    expect(requests, [
+      '/api/dashboard/admin',
+      '/api/notifications',
+      '/api/users',
+    ]);
     expect(tester.takeException(), isNull);
   });
 

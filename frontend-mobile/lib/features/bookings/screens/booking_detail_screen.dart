@@ -1,6 +1,8 @@
 import 'dart:convert';
+import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../../core/theme/app_theme.dart';
 import '../data/payment_repository.dart';
@@ -13,6 +15,7 @@ class BookingDetailScreen extends StatefulWidget {
     required this.repository,
     this.paymentRepository,
     this.onReservationChanged,
+    this.openSandboxCheckout,
     super.key,
   });
 
@@ -20,6 +23,7 @@ class BookingDetailScreen extends StatefulWidget {
   final ReservationRepository repository;
   final PaymentRepository? paymentRepository;
   final VoidCallback? onReservationChanged;
+  final Future<bool> Function(Uri)? openSandboxCheckout;
 
   @override
   State<BookingDetailScreen> createState() => _BookingDetailScreenState();
@@ -40,15 +44,53 @@ class _BookingDetailScreenState extends State<BookingDetailScreen> {
   String? _paymentError;
   PaymentMode? _paymentMode;
   ReservationQr? _qr;
+  PaymentRecord? _sandboxPayment;
+  String? _sandboxStatus;
+  bool _recoverCheckout = false;
+  bool _verifyOnResume = false;
+  bool _verifyWhenIdle = false;
+  PaymentRecord? _settledPayment;
+  bool _isRefreshingSettlement = false;
+  String? _settlementError;
+  late final AppLifecycleListener _lifecycle;
+
+  bool get _canShowPayment => _booking.canPay || _booking.hasPaymentInProgress;
+
+  bool get _canResumeSandboxCheckout {
+    final payment = _sandboxPayment;
+    return payment != null &&
+        _sandboxStatus == 'pending' &&
+        _booking.paymentStatus != 'processing' &&
+        !payment.checkoutExpired &&
+        payment.checkoutUrl != null &&
+        payment.matchesSandboxBooking(_booking);
+  }
 
   @override
   void initState() {
     super.initState();
-    if (_booking.canPay) _loadPaymentMode();
+    _lifecycle = AppLifecycleListener(
+      onResume: () {
+        if (!_verifyOnResume) return;
+        _verifyOnResume = false;
+        if (_isProcessingPayment) {
+          _verifyWhenIdle = true;
+        } else {
+          unawaited(_sandboxAction());
+        }
+      },
+    );
+    if (_canShowPayment) _loadPaymentMode();
+  }
+
+  @override
+  void dispose() {
+    _lifecycle.dispose();
+    super.dispose();
   }
 
   Future<void> _loadPaymentMode() async {
-    if (!_booking.canPay || _isLoadingPaymentMode) return;
+    if (!_canShowPayment || _isLoadingPaymentMode) return;
 
     setState(() {
       _isLoadingPaymentMode = true;
@@ -57,6 +99,11 @@ class _BookingDetailScreenState extends State<BookingDetailScreen> {
     try {
       final mode = await _paymentRepository.fetchMode();
       if (mounted) setState(() => _paymentMode = mode);
+      if (mounted &&
+          mode == PaymentMode.sandbox &&
+          _booking.hasPaymentInProgress) {
+        await _sandboxAction(readOnly: true);
+      }
     } on PaymentException catch (error) {
       if (mounted) {
         setState(() {
@@ -66,6 +113,195 @@ class _BookingDetailScreenState extends State<BookingDetailScreen> {
       }
     } finally {
       if (mounted) setState(() => _isLoadingPaymentMode = false);
+    }
+  }
+
+  Future<void> _refreshReservation() async {
+    final reservations = await widget.repository.fetchMyReservations();
+    if (!mounted) return;
+    for (final booking in reservations) {
+      if (booking.id == _booking.id) {
+        setState(() {
+          _booking = booking;
+          if (!booking.canRequestQr) _qr = null;
+        });
+        widget.onReservationChanged?.call();
+        return;
+      }
+    }
+    throw const ReservationException(
+      'Cette réservation est introuvable après actualisation.',
+    );
+  }
+
+  Future<void> _refreshSettlement() async {
+    if (_isRefreshingSettlement) return;
+    setState(() {
+      _isRefreshingSettlement = true;
+      _settlementError = null;
+    });
+    try {
+      await _refreshReservation();
+      if (!mounted) return;
+      final payment = await _paymentRepository.findSettledSandboxPayment(
+        _booking.id,
+      );
+      if (mounted) setState(() => _settledPayment = payment);
+    } on PaymentException catch (error) {
+      if (mounted) setState(() => _settlementError = error.message);
+    } on ReservationException catch (error) {
+      if (mounted) setState(() => _settlementError = error.message);
+    } finally {
+      if (mounted) setState(() => _isRefreshingSettlement = false);
+    }
+  }
+
+  Future<void> _sandboxAction({
+    bool checkout = false,
+    bool cancel = false,
+    bool readOnly = false,
+  }) async {
+    if (_paymentMode != PaymentMode.sandbox || _isProcessingPayment) return;
+    if (checkout && _sandboxStatus == 'paid') return;
+    if (!checkout) _verifyOnResume = false;
+    setState(() {
+      _isProcessingPayment = true;
+      _paymentError = null;
+    });
+    try {
+      var payment = _sandboxPayment;
+      if (checkout) {
+        await _refreshReservation();
+        if (!mounted || !_canShowPayment) return;
+      }
+      if (payment == null) {
+        payment = await _paymentRepository.findCurrentSandboxPayment(
+          _booking.id,
+        );
+        if (!mounted) return;
+        if (payment == null) {
+          if (!checkout && !readOnly) await _refreshReservation();
+          if (!mounted) return;
+          _recoverCheckout = false;
+          if (!checkout || !_booking.canStartSandboxPayment) return;
+        }
+      }
+      if (checkout && payment != null) {
+        payment = await _paymentRepository.fetchPayment(payment.id);
+        if (!mounted) return;
+      }
+      if (checkout && payment == null) {
+        final mode = await _paymentRepository.fetchMode();
+        if (!mounted) return;
+        if (mode != PaymentMode.sandbox) {
+          setState(() => _paymentMode = mode);
+          throw const PaymentException('Le mode de paiement a changé.');
+        }
+        _recoverCheckout = true;
+        payment = await _paymentRepository.initiatePayment(_booking.id);
+        if (!mounted) return;
+      }
+      if (payment == null) return;
+      if (payment.mode != PaymentMode.sandbox ||
+          payment.reservationId != _booking.id) {
+        throw const PaymentException(
+          'Le paiement reçu ne correspond pas au mode Sandbox.',
+        );
+      }
+      final knownStatus =
+          payment.status == 'pending' &&
+              (payment.checkoutExpired ||
+                  (payment.id == _sandboxPayment?.id &&
+                      _sandboxStatus == 'expired'))
+          ? 'expired'
+          : payment.status;
+      setState(() {
+        _sandboxPayment = payment;
+        _sandboxStatus = knownStatus;
+      });
+      if (readOnly) return;
+      if (checkout &&
+          knownStatus == 'pending' &&
+          _booking.paymentStatus != 'processing') {
+        if (!payment.matchesSandboxBooking(_booking)) {
+          throw const PaymentException(
+            'Le montant ou la réservation du paiement ne correspond pas aux données du serveur.',
+          );
+        }
+        final uri = payment.checkoutUrl;
+        if (uri == null) {
+          throw const PaymentException(
+            'Adresse de paiement DHMAD Sandbox invalide.',
+          );
+        }
+        _verifyOnResume = true;
+        bool opened;
+        try {
+          opened =
+              await (widget.openSandboxCheckout?.call(uri) ??
+                  launchUrl(uri, mode: LaunchMode.externalApplication));
+        } on Exception {
+          _verifyOnResume = false;
+          rethrow;
+        }
+        if (!opened) {
+          _verifyOnResume = false;
+          throw const PaymentException(
+            'Impossible d’ouvrir le navigateur de paiement.',
+          );
+        }
+        if (mounted) setState(() => _sandboxStatus = 'pending');
+        return;
+      }
+      var status = knownStatus;
+      if (cancel) {
+        status = await _paymentRepository.cancelSandboxPayment(payment.id);
+      } else if (payment.status == 'initiating') {
+        payment = await _paymentRepository.fetchPayment(payment.id);
+        if (payment.mode != PaymentMode.sandbox ||
+            payment.reservationId != _booking.id) {
+          throw const PaymentException('Identifiant du paiement incohérent.');
+        }
+        status = payment.checkoutExpired && payment.status == 'pending'
+            ? 'expired'
+            : payment.status;
+      } else if (payment.status == 'pending') {
+        status = await _paymentRepository.verifySandboxPayment(payment.id);
+      }
+      if (!mounted) return;
+      setState(() {
+        _sandboxPayment = payment;
+        _sandboxStatus = status;
+      });
+      await _refreshReservation();
+      if (!mounted) return;
+      if ((status == 'paid' && _booking.paymentStatus == 'paid') ||
+          const {'failed', 'cancelled', 'refunded'}.contains(status) ||
+          (status == 'expired' && cancel)) {
+        setState(() {
+          _sandboxPayment = null;
+          _recoverCheckout = false;
+        });
+      }
+    } on PaymentException catch (error) {
+      if (mounted) setState(() => _paymentError = error.message);
+    } on ReservationException catch (error) {
+      if (mounted) setState(() => _paymentError = error.message);
+    } on Exception {
+      if (mounted) {
+        setState(
+          () => _paymentError =
+              'Impossible de terminer la vérification du paiement.',
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isProcessingPayment = false);
+        if (_verifyWhenIdle) {
+          _verifyWhenIdle = false;
+          unawaited(_sandboxAction());
+        }
+      }
     }
   }
 
@@ -197,7 +433,13 @@ class _BookingDetailScreenState extends State<BookingDetailScreen> {
   }
 
   Future<void> _cancelReservation() async {
-    if (!_booking.canCancel || _isCancelling) return;
+    if (!_booking.canCancel ||
+        _isCancelling ||
+        _isProcessingPayment ||
+        _sandboxPayment != null ||
+        _recoverCheckout) {
+      return;
+    }
 
     final confirmed = await showDialog<bool>(
       context: context,
@@ -284,6 +526,11 @@ class _BookingDetailScreenState extends State<BookingDetailScreen> {
                   children: [
                     _buildReservationCard(context),
                     _buildPaymentCard(context),
+                    if (const {
+                      'paid',
+                      'refunded',
+                    }.contains(_booking.paymentStatus))
+                      _buildSettlement(context),
                     const SizedBox(height: 16),
                     _buildQrCard(context),
                     if (_actionError != null) ...[
@@ -299,7 +546,13 @@ class _BookingDetailScreenState extends State<BookingDetailScreen> {
                       const SizedBox(height: 16),
                       OutlinedButton(
                         key: const ValueKey('booking-cancel-button'),
-                        onPressed: _isCancelling ? null : _cancelReservation,
+                        onPressed:
+                            _isCancelling ||
+                                _isProcessingPayment ||
+                                _sandboxPayment != null ||
+                                _recoverCheckout
+                            ? null
+                            : _cancelReservation,
                         child: _isCancelling
                             ? const SizedBox(
                                 width: 20,
@@ -322,7 +575,7 @@ class _BookingDetailScreenState extends State<BookingDetailScreen> {
   }
 
   Widget _buildPaymentCard(BuildContext context) {
-    if (!_booking.canPay) return const SizedBox.shrink();
+    if (!_canShowPayment) return const SizedBox.shrink();
 
     final mode = _paymentMode;
     return Card(
@@ -367,7 +620,10 @@ class _BookingDetailScreenState extends State<BookingDetailScreen> {
               const SizedBox(height: 12),
               FilledButton(
                 key: const ValueKey('payment-simulate-button'),
-                onPressed: _isPaymentDialogOpen || _isProcessingPayment
+                onPressed:
+                    !_booking.canPay ||
+                        _isPaymentDialogOpen ||
+                        _isProcessingPayment
                     ? null
                     : _simulatePayment,
                 child: _isProcessingPayment
@@ -382,14 +638,53 @@ class _BookingDetailScreenState extends State<BookingDetailScreen> {
                             : 'Simuler le paiement',
                       ),
               ),
-            ] else if (mode == PaymentMode.sandbox)
-              const Text(
-                'Le paiement Sandbox n’est pas encore intégré. '
-                'Aucune confirmation Mock ne sera proposée.',
-                key: ValueKey('payment-sandbox-unavailable'),
-                textAlign: TextAlign.center,
-              )
-            else
+            ] else if (mode == PaymentMode.sandbox) ...[
+              Text(switch (_sandboxStatus) {
+                'paid' => 'Paiement vérifié par le serveur.',
+                'pending' when _booking.paymentStatus != 'processing' => 'Paiement en attente. Reviens ici après le passage dans le navigateur.',
+                'initiating' => 'Le serveur initialise le paiement. Vérifie son état avant de réessayer.',
+                'failed' => 'Paiement refusé ou échoué.',
+                'cancelled' => 'Paiement annulé.',
+                'refunded' => 'Paiement remboursé.',
+                'expired' => 'La page de paiement a expiré.',
+                _ when _booking.paymentStatus == 'failed' => 'Le paiement précédent a échoué. Une nouvelle tentative est possible.',
+                _ when _booking.hasPaymentInProgress =>
+                  'Paiement en cours. Vérifie son statut auprès de DHMAD.',
+                _ => 'Paiement de test via DHMAD Sandbox.',
+              }),
+              Text(
+                'Total de la réservation : ${_formatPrice(_booking.totalPrice)}',
+              ),
+              if (_isProcessingPayment) const LinearProgressIndicator(),
+              if (_sandboxStatus != 'paid' &&
+                  _sandboxStatus != 'refunded' &&
+                  (_sandboxPayment == null
+                      ? _booking.canStartSandboxPayment
+                      : _canResumeSandboxCheckout))
+                FilledButton(
+                  key: const ValueKey('payment-sandbox-checkout'),
+                  onPressed: _isProcessingPayment
+                      ? null
+                      : () => _sandboxAction(checkout: true),
+                  child: Text(
+                    _sandboxPayment == null
+                        ? 'Payer avec DHMAD'
+                        : 'Reprendre le paiement',
+                  ),
+                ),
+              OutlinedButton(
+                onPressed: _isProcessingPayment ? null : () => _sandboxAction(),
+                child: const Text('Vérifier le statut du paiement'),
+              ),
+              if (_sandboxPayment?.status == 'pending' &&
+                  _sandboxStatus == 'expired')
+                OutlinedButton(
+                  onPressed: _isProcessingPayment
+                      ? null
+                      : () => _sandboxAction(cancel: true),
+                  child: const Text('Clôturer le paiement expiré'),
+                ),
+            ] else
               const Text(
                 'Mode de paiement inconnu. Le paiement est désactivé.',
                 key: ValueKey('payment-mode-unknown'),
@@ -407,6 +702,36 @@ class _BookingDetailScreenState extends State<BookingDetailScreen> {
           ],
         ),
       ),
+    );
+  }
+
+  Widget _buildSettlement(BuildContext context) {
+    final payment = _settledPayment;
+    final refunded = payment?.amountRefunded;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (payment?.refundStatus == 'full' ||
+            payment?.refundStatus == 'partial')
+          Text(
+            [
+              payment?.refundStatus == 'full'
+                  ? 'Remboursement total'
+                  : 'Remboursement partiel',
+              if (refunded != null) _formatPrice(refunded),
+            ].join(' · '),
+          ),
+        if (_settlementError case final message?)
+          Text(message, style: TextStyle(color: context.colors.error)),
+        TextButton.icon(
+          onPressed: _isRefreshingSettlement || _isProcessingPayment
+              ? null
+              : _refreshSettlement,
+          icon: const Icon(Icons.refresh),
+          label: const Text('Actualiser le paiement'),
+        ),
+        if (_isRefreshingSettlement) const LinearProgressIndicator(),
+      ],
     );
   }
 

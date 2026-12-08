@@ -66,15 +66,28 @@ class MerchantOrder {
 
   String? get paymentStatusLabel => Booking.paymentLabelFor(paymentStatus);
 
+  bool get isPending => status == MerchantOrderStatus.pending;
+
   bool allows(MerchantOrderAction action) =>
-      status == MerchantOrderStatus.pending &&
+      isPending &&
       switch (action) {
         MerchantOrderAction.confirm => paymentStatus == 'paid',
-        MerchantOrderAction.reject => const {
-          'unpaid',
-          'failed',
+        MerchantOrderAction.reject => !const {
+          'processing',
+          'pending',
+          'paid',
         }.contains(paymentStatus),
       };
+
+  String? get confirmationBlocker =>
+      !isPending || allows(MerchantOrderAction.confirm)
+      ? null
+      : switch (paymentStatus) {
+          'processing' || 'pending' => 'Le paiement est en cours. Actualise la liste après sa confirmation.',
+          'unpaid' || 'failed' =>
+            'Le paiement doit être effectué avant de confirmer la réservation.',
+          _ => 'Le paiement n’est pas indiqué comme payé. Actualise la liste pour vérifier son état.',
+        };
 
   static num? _number(Object? value) {
     final number = value is num

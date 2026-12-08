@@ -11,10 +11,12 @@ class MerchantReservationsScreen extends StatefulWidget {
     super.key,
     required this.repository,
     this.onChanged,
+    this.initialReservationId,
   });
 
   final MerchantApiRepository repository;
   final VoidCallback? onChanged;
+  final String? initialReservationId;
 
   @override
   State<MerchantReservationsScreen> createState() =>
@@ -62,7 +64,9 @@ class _MerchantReservationsScreenState
       _reload();
       _notify(confirming ? 'Réservation confirmée.' : 'Réservation refusée.');
     } on AuthException catch (error) {
-      if (mounted) _notify(error.message);
+      if (!mounted) return;
+      _notify(error.message);
+      if (error.statusCode == 400 || error.statusCode == 409) _reload();
     } finally {
       if (mounted) {
         setState(() {
@@ -80,26 +84,43 @@ class _MerchantReservationsScreenState
   }
 
   Widget? _actions(MerchantOrder order) {
-    if (_busyOrder == order.id && _submitting) {
-      return const LinearProgressIndicator();
-    }
-    return switch (order) {
-      _ when order.allows(MerchantOrderAction.confirm) => FilledButton.tonal(
-        key: ValueKey('merchant-confirm-${order.id}'),
-        onPressed: _busyOrder == null
-            ? () => _changeStatus(order, MerchantOrderAction.confirm)
-            : null,
-        child: const Text('Confirmer'),
-      ),
-      _ when order.allows(MerchantOrderAction.reject) => OutlinedButton(
-        key: ValueKey('merchant-reject-${order.id}'),
-        onPressed: _busyOrder == null
-            ? () => _changeStatus(order, MerchantOrderAction.reject)
-            : null,
-        child: const Text('Refuser'),
-      ),
-      _ => null,
-    };
+    if (!order.isPending) return null;
+    final canInteract = _busyOrder == null;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Wrap(
+          spacing: 8,
+          runSpacing: 4,
+          children: [
+            FilledButton.tonal(
+              key: ValueKey('merchant-confirm-${order.id}'),
+              onPressed:
+                  canInteract && order.allows(MerchantOrderAction.confirm)
+                  ? () => _changeStatus(order, MerchantOrderAction.confirm)
+                  : null,
+              child: const Text('Confirmer'),
+            ),
+            if (order.allows(MerchantOrderAction.reject))
+              OutlinedButton(
+                key: ValueKey('merchant-reject-${order.id}'),
+                onPressed: canInteract
+                    ? () => _changeStatus(order, MerchantOrderAction.reject)
+                    : null,
+                child: const Text('Refuser'),
+              ),
+          ],
+        ),
+        if (order.confirmationBlocker case final message?)
+          Text(
+            message,
+            key: ValueKey('merchant-confirm-blocker-${order.id}'),
+            style: Theme.of(context).textTheme.bodyMedium,
+          ),
+        if (_busyOrder == order.id && _submitting)
+          const LinearProgressIndicator(),
+      ],
+    );
   }
 
   @override
@@ -147,7 +168,11 @@ class _MerchantReservationsScreenState
                   ),
                 );
               }
-              final orders = snapshot.requireData;
+              final orders = [...snapshot.requireData];
+              final target = orders.indexWhere(
+                (order) => order.id == widget.initialReservationId,
+              );
+              if (target > 0) orders.insert(0, orders.removeAt(target));
               if (orders.isEmpty) {
                 return const Center(child: Text('Aucune réservation reçue.'));
               }
