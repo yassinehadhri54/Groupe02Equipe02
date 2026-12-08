@@ -14,8 +14,10 @@ import { pendingPayment } from './services/pendingPayment'
 import Merchant from './features/Merchant'
 import Admin from './features/Admin'
 import Dashboard from './features/Dashboard'
+import { Landing, LandingBrochure, SiteFooter } from './features/Landing'
 import './App.css'
 import './CampusSave.css'
+import './Design.css'
 
 const Radar = lazy(() => import('./features/Radar'))
 const menus = {
@@ -42,6 +44,7 @@ export default function App() {
   const [auth, setAuth] = useState(null)
   const [page, setPage] = useState(() => location.hash.slice(1))
   const [shopId, setShopId] = useState(null)
+  const [catalogPreset, setCatalogPreset] = useState(null)
   const generation = useRef(0)
   const logoutAction = useAction()
   const focus = useRef(null)
@@ -64,9 +67,10 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey)
   }, [menuOpen])
 
-  function navigate(next, shop = null) {
+  function navigate(next, shop = null, preset = null) {
     setMenuOpen(false)
     setShopId(shop)
+    setCatalogPreset(preset)
     setPage(next)
     if (location.hash !== '#' + next) history.pushState(null, '', '#' + next)
     window.scrollTo({ top: 0 })
@@ -109,7 +113,7 @@ export default function App() {
       setNotice('Votre session a expiré. Connectez-vous à nouveau.')
     }
     const invalidate = () => { generation.current++ }
-    const updatePage = () => { setPage(location.hash.slice(1)); setShopId(null) }
+    const updatePage = () => { setPage(location.hash.slice(1)); setShopId(null); setCatalogPreset(null) }
     // DHMAD may add query parameters to the return address: the payment is
     // checked with the backend instead, so they are removed from the address.
     if (location.search && pendingPayment()) history.replaceState(null, '', location.pathname + location.hash)
@@ -169,7 +173,7 @@ export default function App() {
   const themeLabel = theme === 'dark' ? 'Activer le mode jour' : 'Activer le mode nuit'
   const openLogin = () => setAuth('login')
   const backoffice = role === 'merchant' || role === 'admin'
-  return <div className={'app' + (backoffice ? ' is-backoffice' : '')}>
+  return <div className={'app' + (backoffice ? ' is-backoffice' : '') + (role === 'student' ? ' is-student' : '')}>
     <a className="cs-skip" href="#contenu" onClick={event => { event.preventDefault(); focus.current?.focus() }}>Aller au contenu</a>
     <header className={'navbar cs-navbar' + (menuOpen ? ' is-open' : '')}>
       <button type="button" className="cs-menu-toggle" aria-expanded={menuOpen} aria-controls="cs-nav"
@@ -179,6 +183,7 @@ export default function App() {
       <a href={'#' + defaultPage(role)} className="logo" onClick={event => { event.preventDefault(); navigate(defaultPage(role)) }}>
         Campus<span>Save</span></a>
       <nav id="cs-nav" className="cs-nav" aria-label="Navigation principale">
+        {backoffice && <span className="cs-sidebar-title">{role === 'admin' ? 'Administration' : 'Espace commerçant'}</span>}
         {menu.filter(([key]) => !pendingMerchant || key === 'shop').map(([key, title]) =>
           <a key={key} href={'#' + key} aria-current={active === key ? 'page' : undefined}
             onClick={event => { event.preventDefault(); navigate(key) }}>
@@ -187,7 +192,7 @@ export default function App() {
       </nav>
       <div className="nav-buttons">
         <button className="cs-theme" onClick={() => setTheme(value => value === 'light' ? 'dark' : 'light')}
-          title={themeLabel} aria-label={themeLabel}><span key={theme} aria-hidden="true">{theme === 'dark' ? '☾' : '☀'}</span></button>
+          title={themeLabel} aria-label={themeLabel}><Icon name={theme === 'dark' ? 'sun' : 'moon'} /></button>
         {user ? <>
           {!pendingMerchant && <NotificationCenter state={notifications} onSelect={openNotification}
             onSeeAll={() => navigate('notifications')} />}
@@ -210,8 +215,10 @@ export default function App() {
           <button onClick={openLogin}>Se reconnecter</button></div> :
         <>
           {active === 'home' && <Landing navigate={navigate} student={role === 'student'} />}
-          {['home', 'catalog'].includes(active) && <Catalog key={shopId ?? 'catalog'} user={user} login={openLogin}
-            shopId={shopId} onReserved={() => setNotice('Réservation enregistrée. Retrouvez-la dans Mes réservations.')} />}
+          {['home', 'catalog'].includes(active) && <Catalog key={JSON.stringify([shopId, catalogPreset])} user={user} login={openLogin}
+            shopId={shopId} initialFilters={catalogPreset} onReserved={() => setNotice('Réservation enregistrée. Retrouvez-la dans Mes réservations.')} />}
+          {active === 'home' && <LandingBrochure navigate={navigate} student={role === 'student'} login={openLogin}
+            registerMerchant={() => setAuth('register-merchant')} />}
           {active === 'radar' && <div className="cs-shell"><Suspense fallback={<p role="status">Chargement de la carte…</p>}>
             <Radar user={user} login={openLogin}
               onReserved={() => setNotice('Réservation enregistrée. Retrouvez-la dans Mes réservations.')} />
@@ -237,27 +244,9 @@ export default function App() {
       onViewReservation={viewReservation}
       onHome={() => { setPaymentReturn(null); navigate('home') }}
       onClose={() => setPaymentReturn(null)} />}
-    <footer className="footer"><p>© {new Date().getFullYear()} CampusSave · Chaque repas compte.</p></footer>
+    <SiteFooter backoffice={backoffice} student={role === 'student'} navigate={navigate} />
   </div>
 }
-
-function Landing({ navigate, student }) {
-  return <section className="hero" id="accueil">
-    <div className="hero-content">
-      <span className="hero-tag">🌱 Ensemble contre le gaspillage alimentaire</span>
-      <h1>Sauvez des repas,<br /><span>pas votre budget.</span></h1>
-      <p>Découvrez des repas délicieux à prix réduits près de votre campus et participez à la lutte contre le gaspillage alimentaire.</p>
-      <div className="hero-buttons">
-        <button className="primary-btn" onClick={() => navigate('catalog')}>Découvrir les offres →</button>
-        {student && <button className="secondary-btn" onClick={() => navigate('bookings')}>Mes réservations</button>}
-      </div>
-    </div>
-    <div className="hero-visual"><div className="food-placeholder">
-      <span aria-hidden="true">🥗</span><h3>Bien manger, moins dépenser.</h3><p>Chaque repas compte !</p>
-    </div></div>
-  </section>
-}
-
 
 function authErrors(values, register) {
   const errors = {}
@@ -278,9 +267,9 @@ const emptyAuth = { fullName: '', role: 'student', email: '', password: '', conf
 function Auth({ mode, setMode, onSignedIn }) {
   const action = useAction()
   const [message, setMessage] = useState(null)
-  const [values, setValues] = useState(emptyAuth)
+  const [values, setValues] = useState(() => mode === 'register-merchant' ? { ...emptyAuth, role: 'merchant' } : emptyAuth)
   const [touched, setTouched] = useState({})
-  const register = mode === 'register'
+  const register = mode === 'register' || mode === 'register-merchant'
   const errors = authErrors(values, register)
   const shown = key => touched[key] ? errors[key] : undefined
   const isValid = key => touched[key] && !errors[key]
@@ -295,10 +284,10 @@ function Auth({ mode, setMode, onSignedIn }) {
   }
   const common = key => ({ name: key, value: values[key], onChange: update(key), onBlur: blur(key),
     error: shown(key), valid: isValid(key), disabled: action.pending })
-  if (mode === 'forgot') return <Dialog title="Réinitialiser mon mot de passe" onClose={() => setMode(null)}>
+  if (mode === 'forgot') return <Dialog title="Réinitialiser mon mot de passe" onClose={() => setMode(null)} editorial>
     <ForgotPassword initialEmail={values.email} onBack={() => switchMode('login')} />
   </Dialog>
-  return <Dialog title={register ? 'Créer un compte' : 'Connexion'} onClose={() => { if (!action.pending) setMode(null) }}>
+  return <Dialog title={register ? 'Créer un compte' : 'Connexion'} onClose={() => { if (!action.pending) setMode(null) }} editorial>
     <p className="cs-dialog-intro">{register
       ? 'Rejoignez CampusSave et sauvez des repas près de votre campus.'
       : 'Heureux de vous revoir. Connectez-vous pour continuer.'}</p>

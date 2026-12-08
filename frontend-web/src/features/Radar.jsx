@@ -6,6 +6,7 @@ import 'leaflet/dist/leaflet.css'
 import { api } from '../services/api'
 import { useResource } from '../hooks/useResource'
 import { Card, Empty, Resource } from '../components/shared'
+import Icon from '../components/Icon'
 import { date, keyOf, label, money, offerState } from '../components/format'
 import { discountPercent, distanceOf, filterShops, formatDistance, hasPosition, isBookable, isWebImage, normalize } from './radarFilters'
 import { OfferDetail } from './Student'
@@ -31,7 +32,7 @@ function MapTools({ center, onCenter }) {
 function ShopPopup({ shop, image, onOpen }) {
   const count = shop.offersCount ?? 0
   return <div className="cs-radar-popup">
-    {image ? <img src={image} alt="" loading="lazy" /> : <span className="cs-radar-popup-icon" aria-hidden="true">🏪</span>}
+    {image ? <img src={image} alt="" loading="lazy" /> : <Icon name="shop" size={28} />}
     <strong>{shop.name}</strong>
     {shop.address && <span>{shop.address}</span>}
     <span>{count} offre{count > 1 ? 's' : ''} disponible{count > 1 ? 's' : ''}</span>

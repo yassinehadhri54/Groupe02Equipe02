@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { useAction } from '../hooks/useResource'
+import Icon from './Icon'
 
 import { date, keyOf, label, money, offerState } from './format'
 
@@ -7,7 +8,11 @@ export function Failure({ message }) {
   return message ? <p className="cs-error" role="alert">{message}</p> : null
 }
 export function Resource({ state, children }) {
-  if (state.pending) return <div className="cs-loading" role="status">Chargement…</div>
+  if (state.pending) return <div className="cs-loading cs-resource-loading" role="status">
+    <span className="cs-visually-hidden">Chargement…</span>
+    <span className="cs-skeleton" aria-hidden="true" />
+    <span className="cs-skeleton" aria-hidden="true" />
+  </div>
   if (state.error) return <div><Failure message={state.error} /><button onClick={state.reload}>Réessayer</button></div>
   return children(state.data)
 }
@@ -17,26 +22,48 @@ export function Empty({ children = 'Aucun résultat.' }) {
 export function Card({ children, className = '' }) {
   return <article className={'cs-card ' + className}>{children}</article>
 }
+export function StatusBadge({ status }) {
+  return <span className="cs-status" data-status={status}>{label(status)}</span>
+}
+export function DataTable({ title, columns, children }) {
+  return <div className="cs-table-wrap">
+    <table className="cs-table">
+      <caption className="cs-visually-hidden">{title}</caption>
+      <thead><tr>{columns.map(column => <th key={column} scope="col">{column}</th>)}</tr></thead>
+      <tbody>{children}</tbody>
+    </table>
+  </div>
+}
 export function OfferSummary({ offer, onOpen }) {
   const state = offerState(offer)
-  return <Card>
-    {offer.imageURL && /^https?:\/\//i.test(offer.imageURL) && <img className="cs-offer-image" src={offer.imageURL} alt="" loading="lazy" />}
-    <h3>{offer.name}</h3>
-    {offer.offerType === 'surprise_basket' && <span className="cs-badge">Panier surprise</span>}
-    {state === 'disabled' && <span className="cs-badge">Désactivée par l’administration</span>}
-    <p>{offer.shopName ?? offer.category}</p>
-    <p><strong>{money(offer.discountPrice)}</strong> <del>{money(offer.originalPrice)}</del></p>
-    {state === 'available' && <p>{offer.availableQuantity ?? offer.quantity ?? 0} portion(s) en stock · Disponible</p>}
-    {state !== 'available' && state !== 'disabled' && <p>{label(state)}</p>}
-    {onOpen && <button onClick={onOpen}>Voir l’offre {offer.name}</button>}
+  const image = offer.imageURL && /^https?:\/\//i.test(offer.imageURL) ? offer.imageURL : null
+  const surprise = offer.offerType === 'surprise_basket'
+  return <Card className="cs-product">
+    <div className="cs-product-media">
+      {image ? <img className="cs-offer-image" src={image} alt="" loading="lazy" /> :
+        <div className="cs-product-no-photo" aria-label="Photo indisponible" role="img"><Icon name={surprise ? 'surprise' : 'meal'} size={42} /></div>}
+      {surprise && <span className="cs-badge"><Icon name="surprise" size={15} /> Panier surprise</span>}
+    </div>
+    <div className="cs-product-body">
+      <h3>{offer.name}</h3>
+      <p className="cs-product-shop"><Icon name="shop" size={16} /> {offer.shopName ?? offer.category}</p>
+      <div className="cs-product-prices"><strong>{money(offer.discountPrice)}</strong> <del>{money(offer.originalPrice)}</del></div>
+      {state === 'available' && <p className="cs-product-stock">{offer.availableQuantity ?? offer.quantity ?? 0} portion(s) en stock · Disponible</p>}
+      {state === 'disabled' && <span className="cs-badge">Désactivée par l’administration</span>}
+      {state !== 'available' && state !== 'disabled' && <p className="cs-product-stock">{label(state)}</p>}
+      {onOpen && <button aria-label={'Voir l’offre ' + offer.name} onClick={onOpen}>Voir l’offre <Icon name="arrow" size={17} /></button>}
+    </div>
   </Card>
 }
-export function Dialog({ title, onClose, children }) {
+export function Dialog({ title, onClose, children, editorial = false }) {
   const dialog = useRef(null)
   useEffect(() => { dialog.current.showModal() }, [])
-  return <dialog ref={dialog} className="cs-dialog" aria-label={title} onCancel={event => { event.preventDefault(); onClose() }}>
-    <header><h2>{title}</h2><button type="button" aria-label="Fermer" onClick={onClose}>×</button></header>
-    {children}
+  const heading = <header><h2>{title}</h2><button type="button" aria-label="Fermer" onClick={onClose}><Icon name="close" /></button></header>
+  return <dialog ref={dialog} className={'cs-dialog' + (editorial ? ' cs-dialog-editorial' : '')} aria-label={title} onCancel={event => { event.preventDefault(); onClose() }}>
+    {editorial ? <div className="cs-auth-split">
+      <div className="cs-auth-content">{heading}{children}</div>
+      <img className="cs-auth-photo" src={import.meta.env.BASE_URL + 'assets/editorial/campus.webp'} alt="" />
+    </div> : <>{heading}{children}</>}
   </dialog>
 }
 export function Confirm({ title, children, onClose, onConfirm, submitLabel = 'Confirmer' }) {

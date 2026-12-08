@@ -3,6 +3,7 @@ import { api } from '../services/api'
 import { useResource } from '../hooks/useResource'
 import { Card, Empty, ReservationSummary, Resource } from '../components/shared'
 import { date, keyOf, label, money } from '../components/format'
+import Icon from '../components/Icon'
 
 function Metric({ title, value }) {
   return <article className="cs-card cs-metric"><h3>{title}</h3><strong>{value ?? 'Indisponible'}</strong></article>
@@ -18,12 +19,12 @@ function Periods({ impact, role }) {
   const format = new Intl.DateTimeFormat('fr-FR', {
     ...(period === 'weekly' ? { day: 'numeric', month: 'short' } : { month: 'short', year: 'numeric' }), timeZone: 'UTC',
   })
-  return <Card>
-    <h3>Impact par période</h3>
+  return <Card className="cs-chart-card">
+    <div className="cs-page-head"><h3>Impact par période</h3>
     <label>Période<select value={period} onChange={event => setPeriod(event.target.value)}>
       <option value="weekly">Semaines</option><option value="monthly">Mois</option>
-    </select></label>
-    {periods.length ? <ul className="cs-chart">{periods.map(item => <li key={item.start}>
+    </select></label></div>
+    {periods.length ? <ul className="cs-chart cs-period-chart">{periods.map(item => <li key={item.start}>
       <span>{format.format(new Date(item.start))}</span>
       <span className="cs-chart-track"><span style={{ width: (item.portions * 100 / max) + '%' }} /></span>
       <span>{item.portions} portion(s) · {item.recoveredOrders} commande(s)
@@ -35,8 +36,9 @@ function Periods({ impact, role }) {
 
 export default function Dashboard({ role, pointsOnly = false }) {
   const state = useResource(useCallback(() => api.dashboard(role), [role]))
-  return <section><h2>{pointsOnly ? 'Mes EcoPoints' : role === 'admin' ? 'Impact global' : 'Tableau de bord et impact'}</h2>
-    <button onClick={state.reload} disabled={state.pending}>Actualiser le tableau de bord</button>
+  return <section><div className="cs-page-head"><div><p className="cs-eyebrow"><Icon name={pointsOnly ? 'points' : 'dashboard'} size={17} />{role === 'admin' ? 'Administration' : role === 'merchant' ? 'Espace commerçant' : 'Espace étudiant'}</p>
+    <h2>{pointsOnly ? 'Mes EcoPoints' : role === 'admin' ? 'Impact global' : 'Tableau de bord et impact'}</h2></div>
+    <button onClick={state.reload} disabled={state.pending}>Actualiser le tableau de bord</button></div>
     <Resource state={state}>{({ data }) => {
       const impact = data.impact
       if (pointsOnly) return <Points points={data.ecoPoints} />

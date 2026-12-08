@@ -20,8 +20,8 @@ import { clearPayment, rememberPayment } from '../services/pendingPayment'
 // A paid reservation that is not picked up, cancelled or refused has a QR code.
 const hasPickupQr = item => item.paymentStatus === 'paid' && ['confirmed', 'pending'].includes(item.status)
 
-export function Catalog({ user, shopId, login, onReserved }) {
-  const [filters, setFilters] = useState({})
+export function Catalog({ user, shopId, login, onReserved, initialFilters }) {
+  const [filters, setFilters] = useState(() => initialFilters ?? {})
   const [selection, setSelection] = useState(null)
 
   const load = useCallback(
@@ -52,12 +52,12 @@ export function Catalog({ user, shopId, login, onReserved }) {
       <form className="cs-filters" onSubmit={search}>
         <label>
           Recherche
-          <input name="q" placeholder="Produit ou commerce" type="search" />
+          <input name="q" placeholder="Produit ou commerce" type="search" defaultValue={initialFilters?.q ?? ''} />
         </label>
 
         <label>
           Catégorie
-          <input name="category" />
+          <input name="category" placeholder="Toutes les catégories" defaultValue={initialFilters?.category ?? ''} />
         </label>
 
         <label>
@@ -67,7 +67,7 @@ export function Catalog({ user, shopId, login, onReserved }) {
 
         <label>
           Type
-          <select name="type">
+          <select name="type" defaultValue={initialFilters?.type ?? ''}>
             <option value="">Tous</option>
             <option value="standard">Classique</option>
             <option value="surprise_basket">Panier surprise</option>

@@ -11,9 +11,11 @@
     "test": "vitest run --environment jsdom"
   },
   "dependencies": {
+    "@fontsource-variable/dm-sans": "^5.3.1",
     "@zxing/browser": "^0.1.5",
     "axios": "^1.21.1",
     "leaflet": "^1.9.4",
+    "lucide-react": "^1.89.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-leaflet": "^5.0.0"

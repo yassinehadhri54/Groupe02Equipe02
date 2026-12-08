@@ -4,7 +4,7 @@
 ================================= */
 
 :root {
-  font-family: 'DM Sans', sans-serif;
+  font-family: 'DM Sans Variable', 'DM Sans', sans-serif;
   color: #202923;
   background: #ffffff;
 
@@ -54,7 +54,7 @@ h3,
 h4,
 h5,
 h6 {
-  font-family: 'DM Sans', sans-serif;
+  font-family: inherit;
 }
 
 p {

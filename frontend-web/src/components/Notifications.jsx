@@ -3,6 +3,7 @@ import { errorMessage } from '../services/api'
 import { Failure } from './shared'
 import { label } from './format'
 import { Spinner } from './fields'
+import Icon from './Icon'
 
 const RECENT_MS = 7 * 24 * 3600 * 1000
 
@@ -14,10 +15,7 @@ export function CountBadge({ count }) {
 export function NotificationBell({ count, onOpen, ...button }) {
   const text = count ? `Notifications, ${count} non lue${count > 1 ? 's' : ''}` : 'Notifications'
   return <button type="button" className="cs-bell" aria-label={text} title={text} onClick={onOpen} {...button}>
-    <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor"
-      strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M6 8a6 6 0 1 1 12 0c0 7 3 9 3 9H3s3-2 3-9" /><path d="M10.3 21a1.9 1.9 0 0 0 3.4 0" />
-    </svg>
+    <Icon name="notifications" />
     <CountBadge count={count} />
   </button>
 }
@@ -26,19 +24,19 @@ const when = new Intl.DateTimeFormat('fr-FR', { dateStyle: 'medium', timeStyle: 
 
 // Only the types the backend really emits (notificationService callers).
 const kinds = {
-  reservation_created: ['🛒', 'Nouvelle réservation'],
-  reservation_confirmed: ['✅', 'Réservation confirmée'],
-  reservation_rejected: ['⛔', 'Réservation refusée'],
-  reservation_cancelled: ['🚫', 'Réservation annulée'],
-  reservation_completed: ['📦', 'Retrait confirmé'],
-  reservation_paid: ['💰', 'Réservation payée'],
-  payment_confirmed: ['💳', 'Paiement confirmé'],
-  new_user: ['👤', 'Nouveau compte'],
+  reservation_created: ['catalog', 'Nouvelle réservation'],
+  reservation_confirmed: ['check', 'Réservation confirmée'],
+  reservation_rejected: ['rejected', 'Réservation refusée'],
+  reservation_cancelled: ['rejected', 'Réservation annulée'],
+  reservation_completed: ['package', 'Retrait confirmé'],
+  reservation_paid: ['paid', 'Réservation payée'],
+  payment_confirmed: ['paid', 'Paiement confirmé'],
+  new_user: ['profile', 'Nouveau compte'],
 }
 
 export function NotificationIcon({ type }) {
-  const [icon, text] = kinds[type] ?? ['🔔', 'Notification']
-  return <span className="cs-notif-icon" role="img" aria-label={text} title={text}>{icon}</span>
+  const [icon, text] = kinds[type] ?? ['notifications', 'Notification']
+  return <span className="cs-notif-icon" role="img" aria-label={text} title={text}><Icon name={icon} /></span>
 }
 
 const unreadText = count => count
@@ -111,7 +109,7 @@ export function NotificationCenter({ state, onSelect, onSeeAll }) {
           <button type="button" onClick={() => void state.reload()}>Réessayer</button>
         </div>
           : state.items.length === 0 ? <div className="cs-notif-state">
-            <span aria-hidden="true">🔔</span>
+            <Icon name="notifications" size={26} />
             <p><strong>Aucune notification</strong></p>
             <p className="cs-muted">Vous serez prévenu ici de l’activité de votre compte.</p>
           </div>
@@ -174,7 +172,7 @@ export function NotificationsPage({ state, emptyText = 'Les nouvelles notificati
     {!state.loaded ? <ul className="cs-notification-list" aria-busy="true">
       {[0, 1, 2].map(key => <li key={key} className="cs-skeleton" />)}
     </ul> : state.items.length === 0 ? <div className="cs-empty-state">
-      <span aria-hidden="true">🔔</span>
+      <Icon name="notifications" size={28} />
       <h3>Aucune notification</h3>
       <p className="cs-muted">{emptyText}</p>
     </div> : <ul className="cs-notification-list">

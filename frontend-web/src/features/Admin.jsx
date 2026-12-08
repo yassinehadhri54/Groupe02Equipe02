@@ -1,7 +1,7 @@
 import { useCallback, useState } from 'react'
 import { api } from '../services/api'
 import { useResource } from '../hooks/useResource'
-import { Card, Confirm, Dialog, Empty, OfferSummary, Resource } from '../components/shared'
+import { Confirm, DataTable, Dialog, Empty, OfferSummary, Resource, StatusBadge } from '../components/shared'
 import { date, keyOf, label } from '../components/format'
 
 export default function Admin({ page, user }) {
@@ -30,10 +30,14 @@ function Users({ user }) {
     <Resource state={state}>{({ users = [] }) => {
       const results = users.filter(entry => (!filters.role || entry.role === filters.role) &&
         (!filters.status || entry.status === filters.status) && normalized([entry.fullName, entry.email].join(' ')).includes(normalized(filters.q)))
-      return results.length ? <div className="cs-grid">{results.map(entry => <Card key={keyOf(entry)}>
-        <h3>{entry.fullName}</h3><p>{entry.email}</p><p>{label(entry.role)} · {label(entry.status)}</p>
-        <button onClick={() => setSelected(keyOf(entry))}>Voir le profil de {entry.fullName}</button>
-      </Card>)}</div> : <Empty>Aucun utilisateur pour ces critères.</Empty>
+      return results.length ? <DataTable title="Comptes CampusSave" columns={['Utilisateur', 'Rôle', 'Statut', 'Actions']}>
+        {results.map(entry => <tr key={keyOf(entry)}>
+          <th scope="row"><strong>{entry.fullName}</strong><span>{entry.email}</span></th>
+          <td>{label(entry.role)}</td>
+          <td><StatusBadge status={entry.status} /></td>
+          <td><button onClick={() => setSelected(keyOf(entry))} aria-label={'Voir le profil de ' + entry.fullName}>Voir le profil</button></td>
+        </tr>)}
+      </DataTable> : <Empty>Aucun utilisateur pour ces critères.</Empty>
     }}</Resource>
     {selected && <UserDetail uid={selected} owner={keyOf(user)} close={() => setSelected('')} reload={state.reload} />}
   </section>
@@ -65,14 +69,17 @@ function Shops() {
     <label className="cs-filter-single">Statut<select value={status} onChange={event => setStatus(event.target.value)}>
       <option value="">Tous</option><Options values={['pending', 'approved', 'rejected', 'suspended']} />
     </select></label>
-    <Resource state={state}>{({ data }) => data?.length ? <div className="cs-grid">{data.map(item => <Card key={keyOf(item)}>
-      <h3>{item.name}</h3><p>{item.address}</p><p>{item.description}</p><p>{item.phone} {item.email}</p>
-      <p>Approbation : {label(item.status)}</p>
-      <div className="cs-actions">
-        {['pending', 'rejected'].includes(item.status) && <button onClick={() => setDecision([item, 'approve'])}>Approuver</button>}
-        {['pending', 'approved'].includes(item.status) && <button onClick={() => setDecision([item, 'reject'])}>Refuser</button>}
-      </div>
-    </Card>)}</div> : <Empty>Aucun commerce pour ce statut.</Empty>}</Resource>
+    <Resource state={state}>{({ data }) => data?.length ? <DataTable title="Commerces partenaires" columns={['Commerce', 'Contact', 'Approbation', 'Actions']}>
+      {data.map(item => <tr key={keyOf(item)}>
+        <th scope="row"><strong>{item.name}</strong><span>{item.address}</span><span>{item.description}</span></th>
+        <td>{item.phone}<br />{item.email}</td>
+        <td><StatusBadge status={item.status} /></td>
+        <td><div className="cs-actions">
+          {['pending', 'rejected'].includes(item.status) && <button onClick={() => setDecision([item, 'approve'])}>Approuver</button>}
+          {['pending', 'approved'].includes(item.status) && <button onClick={() => setDecision([item, 'reject'])}>Refuser</button>}
+        </div></td>
+      </tr>)}
+    </DataTable> : <Empty>Aucun commerce pour ce statut.</Empty>}</Resource>
     {decision && <Confirm title={decision[1] === 'approve' ? 'Approuver ce commerce ?' : 'Refuser ce commerce ?'}
       onClose={() => setDecision(null)} onConfirm={async () => {
         await api.shopReview(keyOf(decision[0]), decision[1]); void state.reload()
